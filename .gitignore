@@ -28,3 +28,6 @@ terraform/terraform.tfstate.*.backup
 # Audit outputs (runtime artifacts)
 data/audit/
 .deploy-audit-skip.log
+
+# Per-instance SSH known_hosts (vakt-analysis box)
+terraform/vakt-analysis/.known_hosts-*

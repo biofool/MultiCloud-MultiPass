@@ -19,7 +19,12 @@ export AWS_PROFILE="${AWS_PROFILE:-ai-pentest-test}"
 
 IP="$(tofu -chdir="$DIR" output -raw public_ip)"
 SECRET_NAME="$(tofu -chdir="$DIR" output -raw hf_secret_name 2>/dev/null || true)"
-SSH=(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -i ~/.ssh/id_ed25519 "ubuntu@$IP")
+# Per-instance known_hosts: a rebuilt box at the same EIP gets a new host
+# key; keying the file by instance_id lets accept-new take it without
+# ssh-keygen -R, while a stable instance keeps its pinned key (#23).
+IID="$(tofu -chdir="$DIR" output -raw instance_id 2>/dev/null || echo unknown)"
+KH="$DIR/.known_hosts-$IID"
+SSH=(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$KH" -i ~/.ssh/id_ed25519 "ubuntu@$IP")
 
 HF_TOKEN=""
 if [[ -z "$SECRET_NAME" ]]; then
@@ -45,6 +50,15 @@ command -v vakt >/dev/null || export PATH="$HOME/.vakt/bin:$PATH"
 
 echo "--- huggingface cli"
 command -v hf >/dev/null || pip install -q -U "huggingface_hub[cli]"
+
+echo "--- cuDNN 9 (vakt doctor: libcudnn.so.9)"
+# DLAMI ships CUDA 13.x but no cuDNN. Lock timeout: a concurrent apt
+# (first-boot upgrade) can hold lock-frontend for minutes (#22).
+sudo apt-get -o DPkg::Lock::Timeout=300 install -y libcudnn9-cuda-13 || {
+  sudo apt-get update -y
+  sudo apt-get -o DPkg::Lock::Timeout=300 install -y libcudnn9-cuda-13
+}
+sudo ldconfig
 
 echo "--- CUDA 13 include fix"
 C=$(ls -d /usr/local/cuda-13.* | sort -V | tail -1); V="$HOME/.local/share/vakt-cuda"
@@ -91,12 +105,12 @@ unset HF_TOKEN
 if (( SYNC )); then
   echo "--- sync ~/projects/Security"
   rsync -az --delete --exclude node_modules --exclude .venv --exclude .git --exclude ai-pentest-eval \
-    -e "ssh -i $HOME/.ssh/id_ed25519" ~/projects/Security/ "ubuntu@$IP:~/Security/"
+    -e "ssh -i $HOME/.ssh/id_ed25519 -o UserKnownHostsFile=$KH" ~/projects/Security/ "ubuntu@$IP:~/Security/"
   # ai-pentest-eval gets its own top-level dir and no --delete, so pentest
   # runs produced on the box (pentest-runs/, strix_runs/) survive resyncs.
   echo "--- sync ~/projects/Security/ai-pentest-eval"
   rsync -az --exclude node_modules --exclude .venv --exclude .git \
-    -e "ssh -i $HOME/.ssh/id_ed25519" ~/projects/Security/ai-pentest-eval/ "ubuntu@$IP:~/ai-pentest-eval/"
+    -e "ssh -i $HOME/.ssh/id_ed25519 -o UserKnownHostsFile=$KH" ~/projects/Security/ai-pentest-eval/ "ubuntu@$IP:~/ai-pentest-eval/"
 fi
 
 echo "done. scan with: ssh -i ~/.ssh/id_ed25519 ubuntu@$IP 'vakt patrol ~/Security/<dir>'"
