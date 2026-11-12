@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Install vakt on the vakt-analysis box, log in to Hugging Face, download the
+# model, and copy ~/projects/Security over for scanning.
+#
+# HF token: pulled on the box from AWS Secrets Manager via the instance
+# profile (tofu var hf_secret_name; retrieval is IAM-restricted to the box's
+# EIP). If hf_secret_name is empty, falls back to a hidden prompt and the
+# token goes over SSH stdin only — never in argv, the log, or shell history.
+#
+# Usage: setup-vakt.sh [--no-sync]
+# Log:   ~/logs/vakt-setup-<ts>.log
+set -euo pipefail
+
+DIR="$(cd "$(dirname "$0")" && pwd)"
+SYNC=1
+[[ "${1:-}" == "--no-sync" ]] && SYNC=0
+export AWS_PROFILE="${AWS_PROFILE:-ai-pentest-test}"
+
+IP="$(tofu -chdir="$DIR" output -raw public_ip)"
+SECRET_NAME="$(tofu -chdir="$DIR" output -raw hf_secret_name 2>/dev/null || true)"
+SSH=(ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -i ~/.ssh/id_ed25519 "ubuntu@$IP")
+
+HF_TOKEN=""
+if [[ -z "$SECRET_NAME" ]]; then
+  read -rsp "Hugging Face token (Enter to keep existing login): " HF_TOKEN; echo
+else
+  echo "hf token: box will fetch $SECRET_NAME from Secrets Manager"
+fi
+
+mkdir -p ~/logs
+LOG=~/logs/vakt-setup-$(date +%Y%m%d-%H%M%S).log
+exec > >(while IFS= read -r line; do printf '%(%F %T)T %s\n' -1 "$line"; done | tee -a "$LOG") 2>&1
+echo "log: $LOG"
+echo "host: $IP"
+
+# First stdin line is the token; the rest is the remote script.
+{ printf '%s\n' "$HF_TOKEN"; cat <<'REMOTE'
+set -euo pipefail
+export PATH="$HOME/.local/bin:$PATH"
+
+echo "--- vakt"
+command -v vakt >/dev/null || curl -fsSL https://get.vaktex.com/oss-vakt | sh
+command -v vakt >/dev/null || export PATH="$HOME/.vakt/bin:$PATH"
+
+echo "--- huggingface cli"
+command -v hf >/dev/null || pip install -q -U "huggingface_hub[cli]"
+
+echo "--- CUDA 13 include fix"
+C=$(ls -d /usr/local/cuda-13.* | sort -V | tail -1); V="$HOME/.local/share/vakt-cuda"
+[[ -d "$C/include/cccl" ]] || { echo "missing $C/include/cccl"; exit 1; }
+rm -rf "$V"; mkdir -p "$V/include"
+for d in "$C"/*; do [[ "$(basename "$d")" == include ]] || ln -sfn "$d" "$V/"; done
+ln -sfn "$C"/include/* "$V/include/"
+ln -sfn "$C"/include/cccl/* "$V/include/"
+grep -q 'vakt-cuda' ~/.bashrc || cat >> ~/.bashrc <<EOF
+export CUDA_PATH="$V"
+export PATH="\$HOME/.local/bin:\$HOME/.vakt/bin:\$PATH"
+EOF
+export CUDA_PATH="$V"
+
+echo "--- hugging face login"
+if [[ -z "$HF_TOKEN" && -n "${SECRET_NAME:-}" ]]; then
+  command -v aws >/dev/null || pip install -q awscli
+  IMDS_TOKEN="$(curl -fsS -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token)"
+  REGION="$(curl -fsS -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" http://169.254.169.254/latest/meta-data/placement/region)"
+  unset IMDS_TOKEN
+  # Retry: the instance profile can lag first boot by a few seconds.
+  for i in 1 2 3 4 5; do
+    HF_TOKEN="$(aws secretsmanager get-secret-value --secret-id "$SECRET_NAME" \
+      --region "$REGION" --query SecretString --output text)" && break
+    echo "secret fetch attempt $i/5 failed; retrying"
+    sleep 5
+  done
+  [[ -n "$HF_TOKEN" ]] || { echo "ERROR: no token from $SECRET_NAME (secret missing, or request not from this box's EIP)"; exit 1; }
+fi
+if [[ -n "$HF_TOKEN" ]]; then
+  mkdir -p ~/.cache/huggingface
+  (umask 077; printf '%s' "$HF_TOKEN" > ~/.cache/huggingface/token)
+fi
+unset HF_TOKEN
+hf auth whoami
+
+echo "--- model + doctor"
+vakt summon
+vakt doctor
+REMOTE
+} | "${SSH[@]}" "IFS= read -r HF_TOKEN; export HF_TOKEN; SECRET_NAME='$SECRET_NAME' bash -s"
+unset HF_TOKEN
+
+if (( SYNC )); then
+  echo "--- sync ~/projects/Security"
+  rsync -az --delete --exclude node_modules --exclude .venv --exclude .git \
+    -e "ssh -i $HOME/.ssh/id_ed25519" ~/projects/Security/ "ubuntu@$IP:~/Security/"
+fi
+
+echo "done. scan with: ssh -i ~/.ssh/id_ed25519 ubuntu@$IP 'vakt patrol ~/Security/<dir>'"

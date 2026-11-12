@@ -54,6 +54,15 @@ variable "root_volume_size_gb" {
   default = 200
 }
 
+# The secret is created out-of-band so the token never enters tfstate.
+# Run ./seed-hf-token.sh to push it from GSM (HUGGINGFACE_API_KEY) into AWS.
+# Empty disables the instance profile; setup-vakt.sh prompts for the token.
+variable "hf_secret_name" {
+  description = "Secrets Manager name holding the HF token. Empty = prompt at setup."
+  type        = string
+  default     = "vakt-analysis/hf-token"
+}
+
 provider "aws" {
   region = var.region
   default_tags {
@@ -100,6 +109,59 @@ resource "aws_security_group" "vakt" {
   }
 }
 
+# HF token delivery: the box reads the secret itself using instance-profile
+# credentials. The policy restricts GetSecretValue to requests sourced from
+# this box's EIP — the token is only retrievable from the built host.
+# HF tokens cannot be IP-restricted on the huggingface.co side; this is the
+# closest equivalent (retrieval-side restriction).
+data "aws_secretsmanager_secret" "hf_token" {
+  count = var.hf_secret_name != "" ? 1 : 0
+  name  = var.hf_secret_name
+}
+
+data "aws_iam_policy_document" "vakt_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["ec2.amazonaws.com"]
+    }
+  }
+}
+
+data "aws_iam_policy_document" "hf_token_read" {
+  count = var.hf_secret_name != "" ? 1 : 0
+  statement {
+    sid       = "ReadHfTokenFromHostIpOnly"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [data.aws_secretsmanager_secret.hf_token[0].arn]
+    condition {
+      test     = "IpAddress"
+      variable = "aws:SourceIp"
+      values   = ["${aws_eip.vakt.public_ip}/32"]
+    }
+  }
+}
+
+resource "aws_iam_role" "vakt" {
+  count              = var.hf_secret_name != "" ? 1 : 0
+  name_prefix        = "vakt-analysis-"
+  assume_role_policy = data.aws_iam_policy_document.vakt_assume.json
+}
+
+resource "aws_iam_role_policy" "hf_token_read" {
+  count  = var.hf_secret_name != "" ? 1 : 0
+  name   = "hf-token-read"
+  role   = aws_iam_role.vakt[0].id
+  policy = data.aws_iam_policy_document.hf_token_read[0].json
+}
+
+resource "aws_iam_instance_profile" "vakt" {
+  count       = var.hf_secret_name != "" ? 1 : 0
+  name_prefix = "vakt-analysis-"
+  role        = aws_iam_role.vakt[0].name
+}
+
 resource "aws_instance" "vakt" {
   ami                         = var.ami_id
   instance_type               = var.instance_type
@@ -107,6 +169,7 @@ resource "aws_instance" "vakt" {
   key_name                    = aws_key_pair.operator.key_name
   vpc_security_group_ids      = [aws_security_group.vakt.id]
   associate_public_ip_address = true
+  iam_instance_profile        = var.hf_secret_name != "" ? aws_iam_instance_profile.vakt[0].name : null
 
   metadata_options {
     http_tokens = "required"
@@ -118,7 +181,8 @@ resource "aws_instance" "vakt" {
     encrypted   = true
   }
 
-  # vakt install and `hf auth login` stay manual: they need the operator's HF token.
+  # vakt install stays in setup-vakt.sh; the HF token comes from Secrets
+  # Manager via the instance profile (see hf_secret_name).
   user_data = <<-EOF
     #!/bin/bash
     apt-get update -y && apt-get install -y libopenblas0
@@ -135,6 +199,19 @@ resource "aws_instance" "vakt" {
   }
 }
 
+# Fixed public address that survives stop/start and instance replacement.
+resource "aws_eip" "vakt" {
+  domain = "vpc"
+  tags = {
+    Name = "vakt-analysis"
+  }
+}
+
+resource "aws_eip_association" "vakt" {
+  instance_id   = aws_instance.vakt.id
+  allocation_id = aws_eip.vakt.id
+}
+
 output "instance_id" {
   value = aws_instance.vakt.id
 }
@@ -144,5 +221,9 @@ output "instance_type" {
 }
 
 output "public_ip" {
-  value = aws_instance.vakt.public_ip
+  value = aws_eip.vakt.public_ip
+}
+
+output "hf_secret_name" {
+  value = var.hf_secret_name
 }
