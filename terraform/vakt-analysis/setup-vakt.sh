@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install vakt on the vakt-analysis box, log in to Hugging Face, download the
-# model, and copy ~/projects/Security + Security/ai-pentest-eval over for
-# scanning/agent runs.
+# model, and clone vigilent/Security from GitHub (read-only deploy key;
+# ~/ai-pentest-eval is a symlink to Security/ai-pentest-eval).
 #
 # HF token: pulled on the box from AWS Secrets Manager via the instance
 # profile (tofu var hf_secret_name; retrieval is IAM-restricted to the box's
@@ -109,14 +109,27 @@ REMOTE
 unset HF_TOKEN
 
 if (( SYNC )); then
-  echo "--- sync ~/projects/Security"
-  rsync -az --delete --exclude node_modules --exclude .venv --exclude .git --exclude ai-pentest-eval \
-    -e "ssh -i $HOME/.ssh/id_ed25519 -o UserKnownHostsFile=$KH" ~/projects/Security/ "ubuntu@$IP:~/Security/"
-  # ai-pentest-eval gets its own top-level dir and no --delete, so pentest
-  # runs produced on the box (pentest-runs/, strix_runs/) survive resyncs.
-  echo "--- sync ~/projects/Security/ai-pentest-eval"
-  rsync -az --exclude node_modules --exclude .venv --exclude .git \
-    -e "ssh -i $HOME/.ssh/id_ed25519 -o UserKnownHostsFile=$KH" ~/projects/Security/ai-pentest-eval/ "ubuntu@$IP:~/ai-pentest-eval/"
+  # Pull Security from GitHub with a read-only deploy key on the box.
+  # ~141M vs ~13G rsync — but gitignored dirs (strix/, pentagi/,
+  # PentestGPT/ vendor clones, pentest-runs/) are NOT transferred.
+  # Stale vakt-analysis deploy keys are removed so rebuilds don't pile up.
+  echo "--- deploy key: vigilent/Security"
+  "${SSH[@]}" '[[ -f ~/.ssh/id_ed25519.pub ]] || ssh-keygen -q -t ed25519 -N "" -C vakt-analysis -f ~/.ssh/id_ed25519'
+  PKF="$(mktemp)"
+  "${SSH[@]}" 'cat ~/.ssh/id_ed25519.pub' > "$PKF"
+  for kid in $(gh api repos/vigilent/Security/keys --jq '.[] | select(.title == "vakt-analysis") | .id' 2>/dev/null); do
+    gh api -X DELETE "repos/vigilent/Security/keys/$kid" >/dev/null
+  done
+  gh repo deploy-key add "$PKF" --title vakt-analysis --repo vigilent/Security >/dev/null
+  rm -f "$PKF"
+
+  echo "--- clone Security (github)"
+  "${SSH[@]}" 'set -e
+    ssh-keyscan -H github.com >> ~/.ssh/known_hosts 2>/dev/null
+    export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/id_ed25519 -o IdentitiesOnly=yes"
+    if [[ -d ~/Security/.git ]]; then git -C ~/Security pull --ff-only
+    else git clone git@github.com:vigilent/Security.git ~/Security; fi
+    ln -sfn ~/Security/ai-pentest-eval ~/ai-pentest-eval'
 fi
 
 echo "done. scan with: ssh -i ~/.ssh/id_ed25519 ubuntu@$IP 'vakt patrol ~/Security/<dir>'"
