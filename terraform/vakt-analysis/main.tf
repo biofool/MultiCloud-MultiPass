@@ -189,7 +189,10 @@ resource "aws_instance" "vakt" {
     content {
       market_type = "spot"
       spot_options {
-        spot_instance_type             = "one-time"
+        # persistent + stop: on reclaim the box stops and EC2 relaunches it
+        # when capacity returns — restartable by design (one-time can't
+        # use stop behavior).
+        spot_instance_type             = "persistent"
         instance_interruption_behavior = "stop"
       }
     }

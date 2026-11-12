@@ -122,15 +122,19 @@ if (( SYNC )); then
   # Pull Security from GitHub with a read-only deploy key on the box.
   # ~141M vs ~13G rsync — but gitignored dirs (strix/, pentagi/,
   # PentestGPT/ vendor clones, pentest-runs/) are NOT transferred.
-  # Stale vakt-analysis deploy keys are removed so rebuilds don't pile up.
+  # Deploy key title is per-instance (vakt-analysis-<iid>) so parallel
+  # boxes coexist; only this box's title is re-added on each setup.
   echo "--- deploy key: vigilent/Security"
-  "${SSH[@]}" '[[ -f ~/.ssh/id_ed25519.pub ]] || ssh-keygen -q -t ed25519 -N "" -C vakt-analysis -f ~/.ssh/id_ed25519'
+  "${SSH[@]}" "[[ -f ~/.ssh/id_ed25519.pub ]] || ssh-keygen -q -t ed25519 -N '' -C 'vakt-analysis-$IID' -f ~/.ssh/id_ed25519"
   PKF="$(mktemp)"
   "${SSH[@]}" 'cat ~/.ssh/id_ed25519.pub' > "$PKF"
-  for kid in $(gh api repos/vigilent/Security/keys --jq '.[] | select(.title == "vakt-analysis") | .id' 2>/dev/null); do
+  # Prune this box's title + the legacy shared title — parallel boxes must
+  # not revoke each other's keys. Stale keys from destroyed boxes linger
+  # (read-only, low risk); clean by hand if the list gets long.
+  for kid in $(gh api repos/vigilent/Security/keys --jq '.[] | select(.title == "vakt-analysis" or .title == "vakt-analysis-'"$IID"'") | .id' 2>/dev/null); do
     gh api -X DELETE "repos/vigilent/Security/keys/$kid" >/dev/null
   done
-  gh repo deploy-key add "$PKF" --title vakt-analysis --repo vigilent/Security >/dev/null
+  gh repo deploy-key add "$PKF" --title "vakt-analysis-$IID" --repo vigilent/Security >/dev/null
   rm -f "$PKF"
 
   echo "--- clone Security (github)"
