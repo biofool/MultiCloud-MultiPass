@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Install vakt on the vakt-analysis box, log in to Hugging Face, download the
-# model, and copy ~/projects/Security over for scanning.
+# model, and copy ~/projects/Security + Security/ai-pentest-eval over for
+# scanning/agent runs.
 #
 # HF token: pulled on the box from AWS Secrets Manager via the instance
 # profile (tofu var hf_secret_name; retrieval is IAM-restricted to the box's
@@ -89,8 +90,13 @@ unset HF_TOKEN
 
 if (( SYNC )); then
   echo "--- sync ~/projects/Security"
-  rsync -az --delete --exclude node_modules --exclude .venv --exclude .git \
+  rsync -az --delete --exclude node_modules --exclude .venv --exclude .git --exclude ai-pentest-eval \
     -e "ssh -i $HOME/.ssh/id_ed25519" ~/projects/Security/ "ubuntu@$IP:~/Security/"
+  # ai-pentest-eval gets its own top-level dir and no --delete, so pentest
+  # runs produced on the box (pentest-runs/, strix_runs/) survive resyncs.
+  echo "--- sync ~/projects/Security/ai-pentest-eval"
+  rsync -az --exclude node_modules --exclude .venv --exclude .git \
+    -e "ssh -i $HOME/.ssh/id_ed25519" ~/projects/Security/ai-pentest-eval/ "ubuntu@$IP:~/ai-pentest-eval/"
 fi
 
 echo "done. scan with: ssh -i ~/.ssh/id_ed25519 ubuntu@$IP 'vakt patrol ~/Security/<dir>'"
