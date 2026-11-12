@@ -54,6 +54,15 @@ variable "root_volume_size_gb" {
   default = 200
 }
 
+# Workload is restartable — spot saves ~40-60%. Interruption stops (not
+# terminates) the box: EBS, model cache and clones survive; start it again
+# when capacity returns.
+variable "spot" {
+  description = "Request a spot instance (stop-on-interruption)."
+  type        = bool
+  default     = true
+}
+
 # The secret is created out-of-band so the token never enters tfstate.
 # Run ./seed-hf-token.sh to push it from GSM (HUGGINGFACE_API_KEY) into AWS.
 # Empty disables the instance profile; setup-vakt.sh prompts for the token.
@@ -173,6 +182,17 @@ resource "aws_instance" "vakt" {
 
   metadata_options {
     http_tokens = "required"
+  }
+
+  dynamic "instance_market_options" {
+    for_each = var.spot ? [1] : []
+    content {
+      market_type = "spot"
+      spot_options {
+        spot_instance_type             = "one-time"
+        instance_interruption_behavior = "stop"
+      }
+    }
   }
 
   root_block_device {
