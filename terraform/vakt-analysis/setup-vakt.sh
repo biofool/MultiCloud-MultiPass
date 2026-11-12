@@ -39,6 +39,12 @@ exec > >(while IFS= read -r line; do printf '%(%F %T)T %s\n' -1 "$line"; done | 
 echo "log: $LOG"
 echo "host: $IP"
 
+# Seed the box with the operator's terminfo (e.g. xterm-ghostty) so
+# watch/top/htop work over SSH. Cosmetic — warn, don't fail.
+if ! infocmp "$TERM" 2>/dev/null | "${SSH[@]}" 'tic -x -' 2>/dev/null; then
+  echo "note: could not install terminfo for '$TERM' on box (watch/top may complain)"
+fi
+
 # First stdin line is the token; the rest is the remote script.
 { printf '%s\n' "$HF_TOKEN"; cat <<'REMOTE'
 set -euo pipefail
