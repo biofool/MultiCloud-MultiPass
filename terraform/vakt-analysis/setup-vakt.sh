@@ -66,14 +66,15 @@ sudo apt-get -o DPkg::Lock::Timeout=300 install -y libcudnn9-cuda-13 || {
 }
 sudo ldconfig
 
-echo "--- windsurf repo + install"
+echo "--- devin-desktop (windsurf repo)"
 sudo apt-get -o DPkg::Lock::Timeout=300 install -y wget gpg
 wget -qO- "https://windsurf-stable.codeiumdata.com/wVxQEIWkwPUEAGf3/windsurf.gpg" | gpg --dearmor > windsurf-stable.gpg
 sudo install -D -o root -g root -m 644 windsurf-stable.gpg /etc/apt/keyrings/windsurf-stable.gpg
 echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/windsurf-stable.gpg] https://windsurf-stable.codeiumdata.com/wVxQEIWkwPUEAGf3/apt stable main" | sudo tee /etc/apt/sources.list.d/windsurf.list > /dev/null
 rm -f windsurf-stable.gpg
+sudo apt-get -o DPkg::Lock::Timeout=300 install -y apt-transport-https
 sudo apt-get -o DPkg::Lock::Timeout=300 update -y
-sudo apt-get -o DPkg::Lock::Timeout=300 install -y windsurf
+sudo apt-get -o DPkg::Lock::Timeout=300 install -y devin-desktop
 
 echo "--- CUDA 13 include fix"
 C=$(ls -d /usr/local/cuda-13.* | sort -V | tail -1); V="$HOME/.local/share/vakt-cuda"
