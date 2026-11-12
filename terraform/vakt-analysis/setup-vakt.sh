@@ -66,6 +66,15 @@ sudo apt-get -o DPkg::Lock::Timeout=300 install -y libcudnn9-cuda-13 || {
 }
 sudo ldconfig
 
+echo "--- windsurf repo + install"
+sudo apt-get -o DPkg::Lock::Timeout=300 install -y wget gpg
+wget -qO- "https://windsurf-stable.codeiumdata.com/wVxQEIWkwPUEAGf3/windsurf.gpg" | gpg --dearmor > windsurf-stable.gpg
+sudo install -D -o root -g root -m 644 windsurf-stable.gpg /etc/apt/keyrings/windsurf-stable.gpg
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/windsurf-stable.gpg] https://windsurf-stable.codeiumdata.com/wVxQEIWkwPUEAGf3/apt stable main" | sudo tee /etc/apt/sources.list.d/windsurf.list > /dev/null
+rm -f windsurf-stable.gpg
+sudo apt-get -o DPkg::Lock::Timeout=300 update -y
+sudo apt-get -o DPkg::Lock::Timeout=300 install -y windsurf
+
 echo "--- CUDA 13 include fix"
 C=$(ls -d /usr/local/cuda-13.* | sort -V | tail -1); V="$HOME/.local/share/vakt-cuda"
 [[ -d "$C/include/cccl" ]] || { echo "missing $C/include/cccl"; exit 1; }
@@ -130,6 +139,17 @@ if (( SYNC )); then
     if [[ -d ~/Security/.git ]]; then git -C ~/Security pull --ff-only
     else git clone git@github.com:vigilent/Security.git ~/Security; fi
     ln -sfn ~/Security/ai-pentest-eval ~/ai-pentest-eval'
+
+  # Vendor clones + run history the clone skips (gitignored): ~220M.
+  # No --delete so box-side run outputs survive resyncs.
+  echo "--- rsync ai-pentest-eval vendor dirs"
+  rsync -az --exclude .venv --exclude node_modules \
+    -e "ssh -i $HOME/.ssh/id_ed25519 -o UserKnownHostsFile=$KH" \
+    ~/projects/Security/ai-pentest-eval/strix \
+    ~/projects/Security/ai-pentest-eval/pentagi \
+    ~/projects/Security/ai-pentest-eval/PentestGPT \
+    ~/projects/Security/ai-pentest-eval/pentest-runs \
+    "ubuntu@$IP:~/Security/ai-pentest-eval/"
 fi
 
 echo "done. scan with: ssh -i ~/.ssh/id_ed25519 ubuntu@$IP 'vakt patrol ~/Security/<dir>'"
