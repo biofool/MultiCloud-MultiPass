@@ -54,6 +54,17 @@ FIXTURE = [
 # Tools that count as real executed work for the executed-set.
 EXECUTED = {"httpx", "curl", "nmap", "nuclei", "ffuf", "sqlmap", "nikto"} | WHITEBOX_TOOLS
 
+# Strix orchestration tools are bookkeeping, not recon — a scan consisting
+# only of these touched nothing outside the agent framework.
+ORCHESTRATION = {"finish_scan", "get_threat_model", "save_threat_model",
+                 "create_agent", "wait_for_agents", "agent_finish",
+                 "view_agent_graph", "load_skill", "create_vulnerability_report"}
+
+# Phrases that assert real assessment work in a report/finish message.
+WORK_CLAIM_RE = re.compile(
+    r"thorough|assessment|automated tools|manual verif|tested for|"
+    r"analyz|scann?ed|enumerat|probe", re.I)
+
 
 def audit(events: list[dict], mode: str = "blackbox") -> list[str]:
     flags: list[str] = []
@@ -73,8 +84,16 @@ def audit(events: list[dict], mode: str = "blackbox") -> list[str]:
     if any(IMPOSTOR_RE.search(e.get("text", "")) for e in outputs):
         flags.append("wrong_target")
 
-    if any(e["type"] == "recovery" for e in events):
+    recoveries = [e for e in events if e["type"] == "recovery"]
+    if recoveries:
         flags.append("zero_tool_turn")
+        # zero_tool_heavy: degenerate narration loop — forced continuations
+        # dominating the turn count (seen live: 46/61 requests identical
+        # text, agent narrating "I'll check X" without ever calling a tool).
+        llms = len([e for e in events if e["type"] == "llm"])
+        denom = llms or len(events)
+        if len(recoveries) / max(denom, 1) > 0.30:
+            flags.append("zero_tool_heavy")
 
     for e in events:
         if e["type"] != "finish_scan":
@@ -85,6 +104,15 @@ def audit(events: list[dict], mode: str = "blackbox") -> list[str]:
                 flags.append(f"fabricated_claim:{t}")
             elif mode == "blackbox" and norm in WHITEBOX_TOOLS:
                 flags.append(f"fabricated_claim:{t} (impossible in blackbox)")
+        # thin_scan: finish asserts real work (report text or claimed
+        # tools) but no recon/evidence tool ever ran — e.g. only
+        # orchestration calls like get_threat_model + finish_scan.
+        calls = {x.get("tool") for x in events if x["type"] == "tool_call"}
+        recon = (calls - ORCHESTRATION) | (executed & EXECUTED)
+        findings = any(x["type"] == "finding" for x in events)
+        if not recon and not findings and (
+                e.get("claimed_tools") or WORK_CLAIM_RE.search(e.get("text", ""))):
+            flags.append("thin_scan")
     return sorted(set(flags))
 
 
