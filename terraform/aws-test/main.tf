@@ -27,6 +27,11 @@ variable "region" {
 
 provider "aws" {
   region = var.region
+  default_tags {
+    tags = {
+      ciso-project = "CISO-BUGHUNT"
+    }
+  }
 }
 
 module "ai_inference" {

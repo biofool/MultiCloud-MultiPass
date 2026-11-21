@@ -78,6 +78,7 @@ provider "aws" {
     tags = {
       project = "vakt-analysis"
       owner   = "kkron"
+      ciso-project = "CISO-BUGHUNT"
     }
   }
 }

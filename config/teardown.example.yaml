@@ -1,0 +1,70 @@
+# Example teardown policy file for the automatic AWS box teardown feature.
+#
+# Copy to config/teardown.yaml and edit. Selected via TEARDOWN_POLICY_FILE
+# (default: config/teardown.yaml). If the file is absent, teardown does
+# nothing — no policy means no box is ever touched.
+#
+# Teardown is the ephemeral-box counterpart to the quota poller (poller.py,
+# runaway spend from a running job): it stops spend from a box that was
+# simply left running past its declared lifetime. It reuses the AWS provider
+# (providers/aws.py) for the stop/terminate action, so it inherits DRY_RUN
+# handling and the Secrets-Manager-backed session.
+#
+# Each policy:
+#   name                 Human label, used in logs.
+#   enabled              false disables the policy without deleting it (default true).
+#   cloud                Only "aws" is supported today (default "aws").
+#   project_id           Logical project the governed boxes belong to. Checked
+#                        against the SAME protection gate as intent_kill:
+#                        a box is never torn down when this is SELF_PROJECT_ID
+#                        or is allowlisted (env ALLOWLIST or the registry).
+#   region               AWS region to discover and act in.
+#   tag_filters          Map of tag key -> value. A box must carry ALL of
+#                        these tags to be governed. This is how teardown finds
+#                        the boxes it is allowed to touch — nothing else is
+#                        ever selected.
+#   ttl_hours            Max lifetime. A box older than this (by LaunchTime)
+#                        is selected for teardown. <= 0 disables the policy.
+#   action              "stop" (reversible; EBS keeps billing at the lower
+#                        storage rate) or "terminate" (frees the instance and
+#                        its root EBS). Omitted => "stop", the safe default.
+#   allowlist_instances  Instance IDs this policy must never tear down, even
+#                        when expired.
+
+policies:
+  # --- vakt-analysis eval boxes (CISO-BUGHUNT) -----------------------------
+  # These are ephemeral GPU eval boxes created by terraform/vakt-analysis.
+  # They are over-provisioned and expensive per hour, and are meant to live
+  # only for the length of a scan. `terminate` is chosen deliberately here
+  # (overriding the safe `stop` default): the whole point of these boxes is
+  # to be disposable, and terminate also frees the large root EBS volume —
+  # a stopped GPU box still bills for 200+ GiB of gp3. Model weights that
+  # must survive live on a separate /models volume (see the aws_ec2 module),
+  # not the root volume, so terminate does not destroy anything reusable.
+  - name: vakt-analysis-eval-boxes
+    enabled: true
+    cloud: aws
+    project_id: vakt-analysis
+    region: us-east-1
+    tag_filters:
+      project: vakt-analysis
+      ciso-project: CISO-BUGHUNT
+      owner: kkron
+    ttl_hours: 24
+    action: terminate
+    allowlist_instances: []
+
+  # --- Example: a safer "stop" policy for a longer-lived dev box -----------
+  # Omit `action` (or set it to "stop") to use the reversible default. The
+  # box is stopped, not destroyed, when it exceeds its TTL.
+  # - name: dev-sandbox
+  #   enabled: false
+  #   cloud: aws
+  #   project_id: dev-sandbox
+  #   region: us-west-2
+  #   tag_filters:
+  #     project: dev-sandbox
+  #     owner: kkron
+  #   ttl_hours: 72
+  #   allowlist_instances:
+  #     - i-0keepthisone00000

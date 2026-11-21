@@ -21,6 +21,7 @@ cloud_management_client.egg-info/
 config/api_actuals.yaml
 config/api_intents.yaml
 config/kill_events.yaml
+config/teardown.yaml
 terraform/.terraform.lock.hcl
 terraform/tfplan
 terraform/terraform.tfstate.*.backup
