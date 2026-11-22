@@ -67,3 +67,23 @@ resource "google_cloud_scheduler_job" "reconcile_trigger" {
   }
 }
 
+# Cloud Scheduler → Cloud Run /poll-teardown (TTL teardown of AWS eval boxes)
+resource "google_cloud_scheduler_job" "poll_teardown_trigger" {
+  name     = "${var.service_name}-poll-teardown"
+  project  = var.billing_project_id
+  region   = var.region
+  schedule = "0 * * * *"  # hourly — TTL is in hours, so hourly is granular enough
+
+  http_target {
+    http_method = "POST"
+    uri         = "${google_cloud_run_service.killswitch.status[0].url}/poll-teardown"
+    oidc_token {
+      service_account_email = google_service_account.killswitch_runtime.email
+    }
+  }
+
+  retry_config {
+    retry_count = 1
+  }
+}
+

@@ -138,6 +138,11 @@ app.register_blueprint(inventory_bp)
 from admin_routes import bp as admin_bp
 app.register_blueprint(admin_bp)
 
+# Register teardown blueprint (POST /poll-teardown) — new local feature,
+# wired in with a single registration (see teardown_routes.py / docs/convergence.md).
+from teardown_routes import bp as teardown_bp
+app.register_blueprint(teardown_bp)
+
 
 @app.route("/", methods=["POST"])
 def handle_pubsub():

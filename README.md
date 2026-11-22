@@ -43,6 +43,7 @@ without touching cloud resources.
 | Run tests | `python -m pytest tests/ -v` |
 | Run the service locally | `DRY_RUN=true python main.py` |
 | Trigger a quota poll manually | `curl -X POST http://localhost:8080/poll` |
+| Trigger an AWS teardown poll manually | `curl -X POST http://localhost:8080/poll-teardown` |
 | Check service config and endpoints | `curl http://localhost:8080/` |
 | View inventory | `curl http://localhost:8080/api/v1/inventory` |
 | Register a project | `python scripts/register_project.py --project my-proj --billing-account XXXX-XXXX-XXXX --owner me@example.com` |
@@ -192,6 +193,65 @@ The kill switch has three levels of escalation, each of which protects a differe
 
 The per-job level is the key free-tier protection: a runaway loop hammering a paid API (retry storm, stuck cron) is killed in seconds, before it can exhaust the free tier and start incurring charges. The per-project level catches quota spikes that don't go through the intent/actual protocol. The per-billing-account level is the last-resort backstop for cost creep that doesn't show up as a rate spike.
 
+### 5. Teardown before you forget (TTL)
+
+The three levels above are all **spend-triggered** — they fire when something
+is *running too hot*. Automatic teardown adds an orthogonal, **time-triggered**
+guard for the opposite failure mode: an expensive box that is *running too
+long* because someone forgot to destroy it. This is common with ephemeral eval
+boxes (e.g. the over-provisioned GPU hosts in `terraform/vakt-analysis`), where
+the per-hour cost is high but no single job trips a spend alarm.
+
+`teardown.py` (poll route `POST /poll-teardown`, Cloud-Scheduler-friendly)
+discovers AWS instances **by tag**, and tears down any whose age exceeds a
+declared **TTL (max lifetime)**. It reuses `AwsProvider` for the action, so it
+inherits `DRY_RUN` handling and the Secrets-Manager-backed session, and it
+applies the **same protection gate** as the intent-path kill — a box is never
+torn down when its logical project is `SELF_PROJECT_ID`, is allowlisted (env
+`ALLOWLIST` or the registry), or when its instance id is in the policy's own
+allowlist.
+
+Policies are stored config (not hardcoded), loaded from `TEARDOWN_POLICY_FILE`
+(default `config/teardown.yaml`; see `config/teardown.example.yaml`). Each
+policy is a tag-scoped set of boxes plus a TTL and an action:
+
+```yaml
+policies:
+  - name: vakt-analysis-eval-boxes
+    enabled: true
+    cloud: aws
+    project_id: vakt-analysis      # checked against the protection gate
+    region: us-east-1
+    tag_filters:                   # a box must carry ALL of these tags
+      project: vakt-analysis
+      ciso-project: CISO-BUGHUNT
+      owner: kkron
+    ttl_hours: 24
+    action: terminate              # stop | terminate (omitted => stop, the safe default)
+    allowlist_instances: []        # instance ids this policy never touches
+```
+
+| Policy key | Meaning |
+|------------|---------|
+| `tag_filters` | Tag key→value map; a box is governed only if it carries **all** of them. An empty map is rejected (it would match every box). |
+| `ttl_hours` | Max lifetime. A box older than this (by EC2 `LaunchTime`) is selected. `<= 0` disables the policy. |
+| `action` | `stop` (reversible; EBS keeps billing at the storage rate) or `terminate` (frees the instance and its root EBS). Omitted ⇒ `stop`. |
+| `allowlist_instances` | Instance ids never torn down, even when expired. |
+| `project_id` | Logical project for the protection gate; falls back to the box's `project` tag. |
+
+**Action default vs. the eval-box policy.** The code-level default is `stop`
+(safe and reversible, matching `AwsProvider`'s own default). The shipped
+example policy for the vakt-analysis eval boxes overrides this to `terminate`,
+deliberately: those boxes are disposable, and terminate also frees their large
+root EBS volume (a stopped GPU box still bills for 200+ GiB of gp3). Reusable
+model weights live on a separate `/models` volume (see the `aws_ec2` module),
+so terminate destroys nothing that needs to survive.
+
+`DRY_RUN=true` (the default) makes teardown **observe-and-log only**: it still
+discovers boxes and logs every decision, but executes no stop/terminate call.
+IAM for the hub identity: `ec2:DescribeInstances` (discovery) plus
+`ec2:StopInstances` / `ec2:TerminateInstances` (action).
+
 ### Multi-cloud free-tier map
 
 CloudManagement maintains a unified view of free-tier limits across all providers and accounts:
@@ -323,6 +383,18 @@ The account registry — tracks every monitored project, its owner, budget, quot
 
 #### `poller.py`
 Real-time detector, invoked via the `/poll` route on a 5-minute Cloud Scheduler cadence. Reads Cloud Monitoring quota metrics per registered account and trips `execute_killswitch()` on a quota-exceeded event, a usage spike vs. rolling baseline, or an absolute rate cap — see the module docstring for the exact rules.
+
+#### `teardown.py`
+Automatic TTL-first teardown of AWS boxes. Loads tag-scoped policies from
+`config/teardown.yaml` (`TEARDOWN_POLICY_FILE`), discovers governed instances
+via EC2 `DescribeInstances` by tag, and tears down any older than their TTL by
+routing an `ec2` kill descriptor through `AwsProvider`. Honors `DRY_RUN` and
+the same protection gate as `intent_kill.kill_intent`. New local feature work,
+not part of the frozen snapshot (see `docs/convergence.md`).
+
+#### `teardown_routes.py`
+Flask blueprint exposing `POST /poll-teardown` (Cloud-Scheduler-friendly),
+registered on `main.app` alongside the other blueprints.
 
 #### `intent.py`
 Implements the real-time intent/actual reporting protocol. Sub-projects declare expected API usage before making calls and report actuals after. CloudManagement validates actual vs intent, detects overruns, and can kill the specific job that is accumulating cost.

@@ -21,6 +21,7 @@ cloud_management_client.egg-info/
 config/api_actuals.yaml
 config/api_intents.yaml
 config/kill_events.yaml
+config/teardown.yaml
 terraform/.terraform.lock.hcl
 terraform/tfplan
 terraform/terraform.tfstate.*.backup
@@ -28,3 +29,12 @@ terraform/terraform.tfstate.*.backup
 # Audit outputs (runtime artifacts)
 data/audit/
 .deploy-audit-skip.log
+
+# Per-instance SSH known_hosts (vakt-analysis box)
+terraform/vakt-analysis/.known_hosts-*
+
+# Tofu workspace state dirs
+terraform.tfstate.d/
+
+# Python virtualenv
+.venv/
