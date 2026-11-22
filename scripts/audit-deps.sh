@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# starter-script-version: 2026.11.21 — canonical copy lives in biofool/starter/scripts/; sync, never edit vendored copies.
 # audit-deps.sh — dependency vulnerability audit across committed lockfiles.
 #
 # Shared auditor for the SCA deploy-gating pattern (see AGENTS.md,
@@ -57,23 +58,39 @@ section() { echo; echo "=== $1 ==="; }
 ALLOWLIST_IDS=""
 if [ -f vulnerability-allowlist.json ]; then
   if have python3; then
-    _al_eval=$(python3 - <<'PY'
-import json, datetime
+    # Issue #3 / AF#126: never eval generated text. Python prints only the
+    # active ids (charset-validated) on stdout; warnings go to stderr. An
+    # unreadable allowlist fails closed rather than silently granting nothing.
+    _allowlist_ids=$(python3 - <<'PY'
+import datetime, json, re, sys
 try:
-    entries = json.load(open("vulnerability-allowlist.json")).get("entries", [])
+    with open("vulnerability-allowlist.json", encoding="utf-8") as f:
+        entries = json.load(f).get("entries", [])
 except Exception as e:
-    print('echo "!! vulnerability-allowlist.json is invalid JSON: %s"' % e)
-    raise SystemExit
+    print("!! vulnerability-allowlist.json is invalid JSON: %s" % e, file=sys.stderr)
+    raise SystemExit(1)
 today = datetime.date.today().isoformat()
-active, expired = [], []
+active = []
 for e in entries:
-    (expired if e.get("expires") and e["expires"] < today else active).append(e.get("id", ""))
-print('ALLOWLIST_IDS="%s"' % " ".join(i for i in active if i))
-for i in expired:
-    print('echo "!! allowlist entry %s is EXPIRED — ignored (renew the issue or fix the dep)"' % i)
+    if not isinstance(e, dict):
+        continue
+    advisory_id = e.get("id", "")
+    if not isinstance(advisory_id, str) or not re.fullmatch(r"[A-Za-z0-9._:-]+", advisory_id):
+        print("!! allowlist entry id %r is not a valid advisory id — ignored" % (advisory_id,), file=sys.stderr)
+        continue
+    if e.get("expires") and e["expires"] < today:
+        print("!! allowlist entry %s is EXPIRED — ignored (renew the issue or fix the dep)" % advisory_id, file=sys.stderr)
+    else:
+        active.append(advisory_id)
+print(" ".join(active))
 PY
 )
-    eval "$_al_eval"
+    if [ $? -eq 0 ]; then
+      ALLOWLIST_IDS=$_allowlist_ids
+    else
+      echo "!! vulnerability-allowlist.json could not be read — refusing to trust its exceptions."
+      status=1
+    fi
   else
     echo "!! vulnerability-allowlist.json present but python3 unavailable — allowlist ignored."
   fi
@@ -93,6 +110,11 @@ const fs = require("fs");
 const al = new Set((process.env.ALLOWLIST || "").split(" ").filter(Boolean));
 let d; try { d = JSON.parse(fs.readFileSync(process.argv[2], "utf8")); }
 catch { console.log("npm audit produced no JSON — cannot verify findings"); process.exit(1); }
+// Fail closed (AF#126): an error object (registry unreachable) must not read as "all allowlisted".
+if (d.error || !d.vulnerabilities || typeof d.vulnerabilities !== "object") {
+  console.log("npm audit did not report vulnerabilities (" + ((d.error && (d.error.summary || d.error.code)) || "no 'vulnerabilities' key") + ") — cannot verify findings");
+  process.exit(1);
+}
 const bad = new Set();
 const gated = new Set(["high", "critical"]);
 for (const [name, v] of Object.entries(d.vulnerabilities || {}))
@@ -161,12 +183,182 @@ for req in **/requirements*.txt; do
   _ign=()
   for _id in $ALLOWLIST_IDS; do _ign+=(--ignore-vuln "$_id"); done
   if have pip-audit; then
-    pip-audit -r "$req" "${_ign[@]}" || status=1
+    pip-audit -r "$req" --skip-editable "${_ign[@]}" || status=1
   elif have pipx; then
-    pipx run pip-audit -r "$req" "${_ign[@]}" || status=1
+    pipx run pip-audit -r "$req" --skip-editable "${_ign[@]}" || status=1
   else
     missing pip-audit "$req" "pipx install pip-audit  (or: pip install pip-audit)"
   fi
+done
+
+for lock in **/uv.lock; do
+  case "$lock" in */.venv/*|data/audit/*|*/data/audit/*) continue ;; esac
+  section "pip-audit via uv export: $lock"
+  found=1
+  if have uv && have pip-audit; then
+    tmp=$(mktemp)
+    (cd "$(dirname "$lock")" && uv export --format requirements-txt --locked --no-dev -o "$tmp") \
+      && pip-audit -r "$tmp" || status=1
+    rm -f "$tmp"
+  else
+    missing "uv+pip-audit" "$lock" "pipx install uv pip-audit"
+  fi
+done
+
+for lock in **/poetry.lock; do
+  # requirements*.txt already cover the env — only warn when poetry.lock is
+  # the sole Python manifest in its directory.
+  dir=$(dirname "$lock")
+  compgen -G "$dir/requirements*.txt" >/dev/null && continue
+  [ -f "$dir/uv.lock" ] && continue
+  section "poetry.lock: $lock"
+  found=1
+  if have poetry && have pip-audit; then
+    tmp=$(mktemp)
+    (cd "$dir" && poetry export -f requirements.txt --without-hashes -o "$tmp") \
+      && pip-audit -r "$tmp" || status=1
+    rm -f "$tmp"
+  elif have osv-scanner; then
+    osv-scanner scan --lockfile="$lock" || status=1
+  else
+    missing "poetry|osv-scanner" "$lock" \
+      "pipx install poetry pip-audit, or install osv-scanner"
+  fi
+done
+
+# ---------- PHP ----------
+for lock in **/composer.lock; do
+  case "$lock" in */vendor/*|data/audit/*|*/data/audit/*) continue ;; esac
+  section "composer audit: $lock"
+  found=1
+  if have composer; then
+    (cd "$(dirname "$lock")" && composer audit) || status=1
+  else
+    missing composer "$lock" "install Composer 2.4+"
+  fi
+done
+
+# composer.json without a committed lockfile cannot be audited — flag it.
+for manifest in **/composer.json; do
+  case "$manifest" in */vendor/*|data/audit/*|*/data/audit/*) continue ;; esac
+  dir=$(dirname "$manifest")
+  [ -f "$dir/composer.lock" ] && continue
+  echo "!! AUDIT GAP: $manifest has no committed composer.lock — cannot audit."
+  echo "   Commit composer.lock (never gitignore it) or exclude dev-only tooling."
+  status=1
+  found=1
+done
+
+# ---------- Rust ----------
+for lock in **/Cargo.lock; do
+  section "cargo audit: $lock"
+  found=1
+  if have cargo-audit || have cargo; then
+    (cd "$(dirname "$lock")" && cargo audit) || status=1
+  else
+    missing cargo-audit "$lock" "cargo install cargo-audit"
+  fi
+done
+
+# ---------- Go ----------
+for mod in **/go.mod; do
+  case "$mod" in */vendor/*|data/audit/*|*/data/audit/*) continue ;; esac
+  section "govulncheck: $mod"
+  found=1
+  if have govulncheck; then
+    (cd "$(dirname "$mod")" && govulncheck ./...) || status=1
+  else
+    missing govulncheck "$mod" "go install golang.org/x/vuln/cmd/govulncheck@latest"
+  fi
+done
+
+# ---------- Ruby ----------
+for lock in **/Gemfile.lock; do
+  section "bundler-audit: $lock"
+  found=1
+  if have bundle-audit; then
+    (cd "$(dirname "$lock")" && bundle-audit check --update) || status=1
+  else
+    missing bundle-audit "$lock" "gem install bundler-audit"
+  fi
+done
+
+# ---------- Flutter/Dart ----------
+for lock in **/pubspec.lock; do
+  section "dart pub audit: $lock"
+  found=1
+  if have dart; then
+    (cd "$(dirname "$lock")" && dart pub audit) || status=1   # dart >=3.x
+  else
+    missing dart "$lock" "install Dart/Flutter SDK"
+  fi
+done
+
+# requirements.lock is what the image actually installs (Dockerfile) — audit
+# it with hash verification, and fail if requirements.txt pins a package the
+# lock does not contain (the lock is what ships; an unscanned drift is a gap).
+for lock in **/requirements.lock; do
+  case "$lock" in */.venv/*|data/audit/*|*/data/audit/*) continue ;; esac
+  section "pip-audit: $lock (locked, hash-verified)"
+  found=1
+  _ign=()
+  for _id in $ALLOWLIST_IDS; do _ign+=(--ignore-vuln "$_id"); done
+  # The lock is resolved for the Docker image's interpreter, not the deploy
+  # host's — pins like backports-zstd carry Requires-Python bounds that make
+  # a hash-verified dry-run fail under a newer host python (issue #956).
+  # Audit under the image's python (parsed from the Dockerfile FROM line)
+  # when it is available; otherwise the host interpreter, which may fail on
+  # version-bounded pins — install the matching python to fix that.
+  _lock_py=""
+  _img_py=$(sed -n 's/^FROM python:\([0-9]*\.[0-9]*\).*/\1/p' Dockerfile 2>/dev/null | head -1)
+  if [ -n "$_img_py" ] && command -v "python${_img_py}" >/dev/null 2>&1; then
+    _lock_py="python${_img_py}"
+  fi
+  if [ -n "$_lock_py" ] && have pipx; then
+    pipx run --python "$_lock_py" pip-audit -r "$lock" --require-hashes "${_ign[@]}" || status=1
+  elif [ -n "$_lock_py" ] && "$_lock_py" -m pip_audit --version >/dev/null 2>&1; then
+    "$_lock_py" -m pip_audit -r "$lock" --require-hashes "${_ign[@]}" || status=1
+  elif have pip-audit; then
+    [ -n "$_img_py" ] && [ -z "$_lock_py" ] && \
+      echo "!! python${_img_py} not on PATH — auditing $lock under host python; version-bounded pins may fail (issue #956)"
+    pip-audit -r "$lock" --require-hashes "${_ign[@]}" || status=1
+  elif have pipx; then
+    pipx run pip-audit -r "$lock" --require-hashes "${_ign[@]}" || status=1
+  else
+    missing pip-audit "$lock" "pipx install pip-audit  (or: pip install pip-audit)"
+  fi
+
+  dir=$(dirname "$lock")
+  # Consistency check covers only the manifest the lock was compiled FROM —
+  # requirements-dev/test manifests are not in the prod image (issue #956).
+  for req in "$dir"/requirements.txt; do
+    [ -f "$req" ] || continue
+    if have python3; then
+      python3 - "$req" "$lock" <<'PY' || status=1
+import re, sys
+req_path, lock_path = sys.argv[1], sys.argv[2]
+def pins(path):
+    out = {}
+    for line in open(path, encoding="utf-8", errors="replace"):
+        line = line.split("#", 1)[0].split("--hash", 1)[0].strip()
+        m = re.match(r"^([A-Za-z0-9_.\-]+)==([^\s;]+)", line)
+        if m:
+            out[re.sub(r"[-_.]+", "-", m.group(1).lower())] = m.group(2)
+    return out
+reqs, locked = pins(req_path), pins(lock_path)
+missing = sorted(set(reqs) - set(locked))
+if missing:
+    print("!! LOCK DRIFT: %s pins packages absent from %s:" % (req_path, lock_path))
+    for p in missing:
+        print("     %s==%s" % (p, reqs[p]))
+    print("   Regenerate the lock (pip-compile / pip install --require-hashes) or drop the pin.")
+    sys.exit(1)
+print("lock consistency: %s covers every pin in %s" % (lock_path, req_path))
+PY
+    else
+      echo "!! python3 unavailable — skipping lock consistency check for $req"
+    fi
+  done
 done
 
 for lock in **/uv.lock; do

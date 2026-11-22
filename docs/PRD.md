@@ -300,3 +300,8 @@ See `README.md` for the architecture diagram. Key components:
   needs an admin endpoint + runbook.
 - **Dashboard inventory view** — the dashboard HTML needs a resource
   inventory tab showing all resources grouped by account/project.
+
+
+## Credentials
+
+When credentials are needed, they come from CloudManagement (`biofool/CloudManagement`) — the canonical secrets registry. Do not store secrets in this repo.
