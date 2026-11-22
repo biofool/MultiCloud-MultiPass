@@ -35,3 +35,6 @@ terraform/vakt-analysis/.known_hosts-*
 
 # Tofu workspace state dirs
 terraform.tfstate.d/
+
+# Python virtualenv
+.venv/
