@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# starter-script-version: 2026.11.21 — canonical copy lives in biofool/starter/scripts/; sync, never edit vendored copies.
+# starter-script-version: 2026.11.22 — canonical copy lives in biofool/starter/scripts/; sync, never edit vendored copies.
 # audit-deps.sh — dependency vulnerability audit across committed lockfiles.
 #
 # Shared auditor for the SCA deploy-gating pattern (see AGENTS.md,
@@ -299,7 +299,17 @@ done
 # lock does not contain (the lock is what ships; an unscanned drift is a gap).
 for lock in **/requirements.lock; do
   case "$lock" in */.venv/*|data/audit/*|*/data/audit/*) continue ;; esac
-  section "pip-audit: $lock (locked, hash-verified)"
+  # Hash verification only applies to locks that carry hashes (pip-compile
+  # --generate-hashes). A uv/pip-compile lock without --generate-hashes has
+  # none — audit it plainly and flag the gap rather than fail spuriously.
+  _rh=(--require-hashes)
+  _lock_kind="locked, hash-verified"
+  if ! grep -q '^\s*--hash=\|--hash=' "$lock"; then
+    _rh=()
+    _lock_kind="locked, no hashes"
+    echo "!! $lock carries no hashes — auditing pins without hash verification (regenerate with --generate-hashes to close this gap)"
+  fi
+  section "pip-audit: $lock ($_lock_kind)"
   found=1
   _ign=()
   for _id in $ALLOWLIST_IDS; do _ign+=(--ignore-vuln "$_id"); done
@@ -314,16 +324,27 @@ for lock in **/requirements.lock; do
   if [ -n "$_img_py" ] && command -v "python${_img_py}" >/dev/null 2>&1; then
     _lock_py="python${_img_py}"
   fi
+  # Editable/local-path lines (vendored packages like packages/biofool-secrets)
+  # have no hashable artifact — pip rejects them under --require-hashes and
+  # --skip-editable does not rescue it. Audit a filtered copy; warn per line.
+  _audit_lock="$lock"
+  if grep -Eq '^\s*(-e |[^#[:space:]]+ @ (file:|\.))' "$lock"; then
+    _audit_lock=$(mktemp)
+    grep -Ev '^\s*(-e |[^#[:space:]]+ @ (file:|\.))' "$lock" > "$_audit_lock"
+    grep -E '^\s*(-e |[^#[:space:]]+ @ (file:|\.))' "$lock" | while IFS= read -r _line; do
+      echo "!! $lock: skipping local/editable dep (unhashable, not on a package index): ${_line%% *}"
+    done
+  fi
   if [ -n "$_lock_py" ] && have pipx; then
-    pipx run --python "$_lock_py" pip-audit -r "$lock" --require-hashes "${_ign[@]}" || status=1
+    pipx run --python "$_lock_py" pip-audit -r "$_audit_lock" "${_rh[@]}" "${_ign[@]}" || status=1
   elif [ -n "$_lock_py" ] && "$_lock_py" -m pip_audit --version >/dev/null 2>&1; then
-    "$_lock_py" -m pip_audit -r "$lock" --require-hashes "${_ign[@]}" || status=1
+    "$_lock_py" -m pip_audit -r "$_audit_lock" --require-hashes "${_ign[@]}" || status=1
   elif have pip-audit; then
     [ -n "$_img_py" ] && [ -z "$_lock_py" ] && \
       echo "!! python${_img_py} not on PATH — auditing $lock under host python; version-bounded pins may fail (issue #956)"
-    pip-audit -r "$lock" --require-hashes "${_ign[@]}" || status=1
+    pip-audit -r "$_audit_lock" "${_rh[@]}" "${_ign[@]}" || status=1
   elif have pipx; then
-    pipx run pip-audit -r "$lock" --require-hashes "${_ign[@]}" || status=1
+    pipx run pip-audit -r "$_audit_lock" "${_rh[@]}" "${_ign[@]}" || status=1
   else
     missing pip-audit "$lock" "pipx install pip-audit  (or: pip install pip-audit)"
   fi
