@@ -13,10 +13,21 @@ when the user explicitly asks for a fix or implementation.
 ### Never read secrets files
 
 NEVER read, cat, print, or otherwise access `.env`, `.env.secrets`,
-`.env.local`, `*.key`, `credentials*.json`, `service-account*.json`, or any
-file containing API keys, tokens, or passwords. If you need a credential
-value to complete a task, ask the user to provide it directly or set it as
-an environment variable.
+`.env.local`, `*.key`, `credentials*.json`, `service-account*.json`,
+`.dvc/config.local`, DVC `credentialpath` files (e.g.
+`~/.config/dvc/*.credentials`), `~/.aws/credentials`,
+`~/.config/rclone/rclone.conf`, or any file containing API keys, tokens, or
+passwords. If you need a credential value to complete a task, ask the user to
+provide it directly or set it as an environment variable. Do not attempt to
+discover secrets by reading files.
+
+`.dvc/config.local` also holds non-secret settings (`cache.dir`), and in a
+worktree it may be a symlink to the main checkout's file — so never `cat` it
+to check the cache. Use `dvc cache dir`, `dvc config --local <one.key>` for a
+non-secret key, or key names only:
+`dvc config --local --list | sed -E 's/=.*/=<redacted>/'`
+(biofool/story_graph#593: a `cat` of a worktree's symlinked
+config.local printed an R2 key pair into a session transcript).
 
 ### Never commit or log secrets
 
@@ -50,6 +61,27 @@ WARNING or ERROR level with a specific message. Silent `pass` or bare
 `except: return` blocks are forbidden. If a subsystem degrades gracefully,
 log *why* it was disabled and surface the status to the UI, dashboard, or
 log file.
+
+### Waiting on a job — never `pgrep -f` / `ps | grep`
+
+`pgrep -f "<pattern>"` also matches the waiting shell, whose own command
+line holds the pattern, so the loop never ends (2026-11-22: a
+`while pgrep -f "pytest ..."` loop ran ~40 h and hung a second waiter).
+Use, in this order:
+
+1. The agent's own background-job notification (Claude Code:
+   `run_in_background: true`). Do not poll.
+2. A known PID: `cmd & pid=$!`, then `wait "$pid"` (same shell) or
+   `timeout 1800 tail --pid="$pid" -f /dev/null` (any shell).
+3. A job you did not start: find its PID once, confirm it with
+   `ps -p PID -o args=`, then wait on that PID.
+4. A done-marker the job writes (`cmd; echo $? > done.rc`). Never wait on
+   "output file is not empty".
+5. If a name match is unavoidable: `pgrep -x <process-name>` (name only,
+   not arguments).
+
+Every wait loop has a `timeout`. Put this rule in subagent prompts that
+run long jobs.
 
 ### No backslash line continuations in shell commands
 

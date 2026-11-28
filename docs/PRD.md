@@ -317,30 +317,8 @@ See `README.md` for the architecture diagram. Key components:
   needs an admin endpoint + runbook.
 - **Dashboard inventory view** — the dashboard HTML needs a resource
   inventory tab showing all resources grouped by account/project.
-- **AWS Secrets Manager backend (done on `Vigilent`, uncommitted)** — 
-  `biofool_secrets/asm.py` reads secrets via boto3's default chain.
-  `aws_session.py` reads credentials from it when
-  `AWS_CREDENTIAL_SOURCE=secretsmanager`. Not yet wired into the generic
-  resolver (`resolve_secret`); that stays open.
-- **Fail closed for AWS kill actions (done)** — with the Secrets Manager source,
-  a read failure or unknown source raises `AwsCredentialError`. There is no
-  fallback to the default chain. The kill returns `killed=False`.
-- **Credential rotation (done)** — the session expires after
-  `AWS_SESSION_TTL_SECONDS` (default 300). Auth errors drop the cached session.
-- **Registry field naming** — `aws_access_key_secret` in `registry.py` names a
-  GCP-style secret. Replace it with a secret ID or ARN field for AWS.
-- **Frozen-module exception (resolved 2026-11-05)** — `docs/convergence.md`
-  still freezes `registry.py` and other server modules on `dev`. The
-  `Vigilent` branch is unfrozen: it may extend these modules and move code
-  from `CloudManagement`.
-- **Test coverage** — AWS provider and session tests are not yet run as part
-  of this PRD's acceptance. Run `tests/test_providers.py` and
-  `tests/test_aws_session.py` before merging the `Vigilent` branch.
 
-## Secret naming convention (portfolio-wide, 2026-10-25)
 
-- Project secrets use a prefix: `<PREFIX>_<NAME>` (`AIKI`, `QA`, `ARM`, `MCP`, `SEC`).
-- A tracked duplicate adds a **lowercase** `_dup` suffix: `<PREFIX>_<NAME>_dup`. This is the form in Secret Manager, `biofool-secrets` and every caller.
-- A retired secret is renamed `<NAME>_deprecated_YYYYMMDD`. No runtime code may read it.
-- Cloudflare token order: `<P>_CFT`, `<P>_CFT_dup`, `CLOUDFLARE_API_TOKEN`, `CFT` (CloudManagement#154).
-- Verified 2026-10-25: `MCP_CFT_dup` is active and passes the account and zone reads MultiPass makes. Individual `MCP_CFT` created 2026-10-25 (account-owned, least-privilege, verified); the `_dup` is the pre-existing shared token. See CloudManagement #158. Full results and open gaps: CloudManagement `docs/PRD.md` §6.6.
+## Credentials
+
+When credentials are needed, they come from CloudManagement (`biofool/CloudManagement`) — the canonical secrets registry. Do not store secrets in this repo.
