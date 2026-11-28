@@ -15,14 +15,19 @@ provider at all.
 
 from __future__ import annotations
 
-import json
 import logging
+import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 log = logging.getLogger("killswitch.providers")
+
+
+def dry_run() -> bool:
+    """True when DRY_RUN is "true" (the default when unset)."""
+    return os.environ.get("DRY_RUN", "true").lower() == "true"
 
 
 @dataclass

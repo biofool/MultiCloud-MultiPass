@@ -11,12 +11,11 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
-import os
 import socket
 import urllib.parse
 from typing import Any
 
-from providers.base import CostProvider, KillResult
+from providers.base import CostProvider, KillResult, dry_run
 
 log = logging.getLogger("killswitch.providers.http_callback")
 
@@ -24,10 +23,6 @@ log = logging.getLogger("killswitch.providers.http_callback")
 # {"killed": ...} flag, so a hostile or compromised callback cannot push an
 # unbounded body into memory or into kill_events/API responses.
 _MAX_BODY_BYTES = 64 * 1024
-
-
-def _dry_run() -> bool:
-    return os.environ.get("DRY_RUN", "true").lower() == "true"
 
 
 def _host_is_public(url: str) -> tuple[bool, str]:
@@ -87,7 +82,7 @@ class HttpCallbackProvider(CostProvider):
         if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
             return KillResult(killed=False, job_id=job_id, error=f"unsupported callback method {method}")
 
-        if _dry_run():
+        if dry_run():
             log.info(json.dumps({
                 "event": "dry_run", "action": "http_callback_kill",
                 "url": url, "job_id": job_id, "reason": reason,

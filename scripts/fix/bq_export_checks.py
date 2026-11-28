@@ -27,42 +27,45 @@ def _get_access_token() -> str:
     return result.stdout.strip()
 
 
-def _api_get(url: str, token: str, headers: dict | None = None) -> dict:
-    """GET a Google API endpoint and return parsed JSON."""
+def _api_request(url: str, token: str, body: dict | None = None,
+                 headers: dict | None = None, timeout: int = 30) -> dict:
+    """Call a Google API endpoint (GET, or POST when *body* is given) and return parsed JSON."""
     if urllib.parse.urlsplit(url).scheme != "https":
         return {"_error": True, "status": 0, "body": "refused non-https url"}
     hdrs = {"Authorization": f"Bearer {token}"}
+    data = None
+    if body is not None:
+        hdrs["Content-Type"] = "application/json"
+        data = json.dumps(body).encode("utf-8")
     if headers:
         hdrs.update(headers)
-    req = urllib.request.Request(url, headers=hdrs)
+    req = urllib.request.Request(url, data=data, headers=hdrs, method="POST" if data is not None else "GET")
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         return {"_error": True, "status": exc.code, "body": exc.read().decode("utf-8", errors="replace")}
+
+
+def _api_get(url: str, token: str, headers: dict | None = None) -> dict:
+    """GET a Google API endpoint and return parsed JSON."""
+    return _api_request(url, token, headers=headers)
 
 
 def _api_post(url: str, token: str, body: dict, headers: dict | None = None) -> dict:
     """POST a Google API endpoint and return parsed JSON."""
-    if urllib.parse.urlsplit(url).scheme != "https":
-        return {"_error": True, "status": 0, "body": "refused non-https url"}
-    hdrs = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-    if headers:
-        hdrs.update(headers)
-    data = json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers=hdrs, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        return {"_error": True, "status": exc.code, "body": exc.read().decode("utf-8", errors="replace")}
+    return _api_request(url, token, body=body, headers=headers, timeout=60)
+
+
+def _export_table_name(billing_account: str) -> str:
+    """Billing export table name for a billing account ID."""
+    return f"gcp_billing_export_resource_v1_{billing_account.replace('-', '_')}"
 
 
 def check_apis(project: str, token: str) -> dict:
     """Check required APIs are enabled."""
     required = ["cloudbilling.googleapis.com", "bigquery.googleapis.com", "bigquerydatatransfer.googleapis.com"]
-    url = f"https://serviceusage.googleapis.com/v1/projects/{project}/services:batchGet"
-    # batchGet takes ?names= repeated; easier to list and filter
+    # services:batchGet takes ?names= repeated; easier to list and filter
     url = f"https://serviceusage.googleapis.com/v1/projects/{project}/services?filter=state:ENABLED&pageSize=200"
     data = _api_get(url, token)
     if "_error" in data:
@@ -128,8 +131,7 @@ def check_export_tables(project: str, dataset: str, billing_accounts: list[str],
     # gcp_billing_export_resource_v1_<account_id_with_underscores>
     expected = {}
     for ba in billing_accounts:
-        suffix = ba.replace("-", "_")
-        expected_name = f"gcp_billing_export_resource_v1_{suffix}"
+        expected_name = _export_table_name(ba)
         expected[ba] = {
             "expected_table": expected_name,
             "found": any(expected_name in tid for tid in table_ids),
@@ -147,8 +149,7 @@ def check_table_rows(project: str, dataset: str, billing_accounts: list[str], to
     """Check if export tables have rows (data flowing). Uses a dry-run query."""
     results = {}
     for ba in billing_accounts:
-        suffix = ba.replace("-", "_")
-        table = f"gcp_billing_export_resource_v1_{suffix}"
+        table = _export_table_name(ba)
         # Use jobs.query with dryRun to get table metadata without scanning
         # Actually, use tables.get for numRows
         url = f"https://bigquery.googleapis.com/bigquery/v2/projects/{project}/datasets/{dataset}/tables/{table}"
