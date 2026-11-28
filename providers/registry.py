@@ -12,6 +12,7 @@ import logging
 from typing import Any
 
 from providers.base import CostProvider, KillResult
+from providers.gcp import KILL_TYPES as GCP_KILL_TYPES  # stdlib-only import; SDKs load lazily
 
 log = logging.getLogger("killswitch.providers.registry")
 
@@ -27,9 +28,6 @@ _PROVIDER_CLASSES: dict[str, tuple[str, str]] = {
     "generic": ("providers.http_callback", "HttpCallbackProvider"),
     "http_callback": ("providers.http_callback", "HttpCallbackProvider"),
 }
-
-# GCP-native kill types map to the gcp provider
-_GCP_KILL_TYPES = frozenset({"cloud_run", "cloud_scheduler", "gce", "gke"})
 
 
 def _get_provider(cloud: str) -> CostProvider:
@@ -56,7 +54,7 @@ def kill_job(kill_descriptor: dict[str, Any], reason: str) -> KillResult:
     """
     kill_type = kill_descriptor.get("type", "http_callback")
 
-    cloud_key = "aws" if kill_type == "ec2" else ("gcp" if kill_type in _GCP_KILL_TYPES else kill_type)
+    cloud_key = "aws" if kill_type == "ec2" else ("gcp" if kill_type in GCP_KILL_TYPES else kill_type)
 
     provider = _get_provider(cloud_key)
     return provider.kill_job(kill_descriptor, reason)

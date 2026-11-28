@@ -146,12 +146,10 @@ def check_export_tables(project: str, dataset: str, billing_accounts: list[str],
 
 
 def check_table_rows(project: str, dataset: str, billing_accounts: list[str], token: str) -> dict:
-    """Check if export tables have rows (data flowing). Uses a dry-run query."""
+    """Check if export tables have rows (data flowing). Reads numRows via tables.get."""
     results = {}
     for ba in billing_accounts:
         table = _export_table_name(ba)
-        # Use jobs.query with dryRun to get table metadata without scanning
-        # Actually, use tables.get for numRows
         url = f"https://bigquery.googleapis.com/bigquery/v2/projects/{project}/datasets/{dataset}/tables/{table}"
         data = _api_get(url, token)
         if "_error" in data:

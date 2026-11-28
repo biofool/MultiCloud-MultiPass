@@ -23,6 +23,9 @@ from providers.base import BilledCost, CostProvider, KillResult, dry_run
 
 log = logging.getLogger("killswitch.providers.gcp")
 
+# Kill descriptor types this provider handles; each maps to a _kill_<type> method.
+KILL_TYPES = frozenset({"cloud_run", "cloud_scheduler", "gce", "gke"})
+
 
 def _bq_dataset() -> str:
     return os.environ.get("BQ_DATASET", "cloud_billing_export")
@@ -41,19 +44,12 @@ class GcpProvider(CostProvider):
 
     def kill_job(self, kill_descriptor: dict[str, Any], reason: str) -> KillResult:
         kill_type = kill_descriptor.get("type", "")
-        handlers = {
-            "cloud_run": self._kill_cloud_run,
-            "cloud_scheduler": self._kill_cloud_scheduler,
-            "gce": self._kill_gce,
-            "gke": self._kill_gke,
-        }
-        handler = handlers.get(kill_type)
-        if handler is None:
+        if kill_type not in KILL_TYPES:
             return KillResult(
                 killed=False, job_id=kill_descriptor.get("job_id", ""), action=kill_type,
                 error=f"unknown GCP kill type: {kill_type}",
             )
-        return handler(kill_descriptor, reason)
+        return getattr(self, f"_kill_{kill_type}")(kill_descriptor, reason)
 
     def _kill_cloud_run(self, desc: dict[str, Any], reason: str) -> KillResult:
         from google.cloud import run_v2
