@@ -19,13 +19,9 @@ import re
 from datetime import datetime
 from typing import Any
 
-from providers.base import BilledCost, CostProvider, KillResult
+from providers.base import BilledCost, CostProvider, KillResult, dry_run
 
 log = logging.getLogger("killswitch.providers.gcp")
-
-
-def _dry_run() -> bool:
-    return os.environ.get("DRY_RUN", "true").lower() == "true"
 
 
 def _bq_dataset() -> str:
@@ -45,22 +41,19 @@ class GcpProvider(CostProvider):
 
     def kill_job(self, kill_descriptor: dict[str, Any], reason: str) -> KillResult:
         kill_type = kill_descriptor.get("type", "")
-        project_id = kill_descriptor.get("project_id", "")
-        job_id = kill_descriptor.get("job_id", "")
-
-        if kill_type == "cloud_run":
-            return self._kill_cloud_run(kill_descriptor, reason)
-        elif kill_type == "cloud_scheduler":
-            return self._kill_cloud_scheduler(kill_descriptor, reason)
-        elif kill_type == "gce":
-            return self._kill_gce(kill_descriptor, reason)
-        elif kill_type == "gke":
-            return self._kill_gke(kill_descriptor, reason)
-        else:
+        handlers = {
+            "cloud_run": self._kill_cloud_run,
+            "cloud_scheduler": self._kill_cloud_scheduler,
+            "gce": self._kill_gce,
+            "gke": self._kill_gke,
+        }
+        handler = handlers.get(kill_type)
+        if handler is None:
             return KillResult(
-                killed=False, job_id=job_id, action=kill_type,
+                killed=False, job_id=kill_descriptor.get("job_id", ""), action=kill_type,
                 error=f"unknown GCP kill type: {kill_type}",
             )
+        return handler(kill_descriptor, reason)
 
     def _kill_cloud_run(self, desc: dict[str, Any], reason: str) -> KillResult:
         from google.cloud import run_v2
@@ -74,7 +67,7 @@ class GcpProvider(CostProvider):
             return KillResult(killed=False, job_id=job_id, action="cloud_run", error="missing project_id or service")
 
         name = f"projects/{project}/locations/{region}/services/{service}"
-        if _dry_run():
+        if dry_run():
             log.info(json.dumps({"event": "dry_run", "action": "cloud_run_kill", "service": name, "reason": reason}))
             return KillResult(killed=True, job_id=job_id, action="cloud_run", detail="dry_run")
 
@@ -111,7 +104,7 @@ class GcpProvider(CostProvider):
             return KillResult(killed=False, job_id=job_id, action="cloud_scheduler", error="missing project_id or job")
 
         name = f"projects/{project}/locations/{location}/jobs/{job_name}"
-        if _dry_run():
+        if dry_run():
             log.info(json.dumps({"event": "dry_run", "action": "cloud_scheduler_kill", "job": name, "reason": reason}))
             return KillResult(killed=True, job_id=job_id, action="cloud_scheduler", detail="dry_run")
 
@@ -138,7 +131,7 @@ class GcpProvider(CostProvider):
         if not project or not instance:
             return KillResult(killed=False, job_id=job_id, action="gce", error="missing project_id or instance")
 
-        if _dry_run():
+        if dry_run():
             log.info(json.dumps({"event": "dry_run", "action": "gce_kill", "instance": f"{zone}/{instance}", "reason": reason}))
             return KillResult(killed=True, job_id=job_id, action="gce", detail="dry_run")
 
@@ -164,7 +157,7 @@ class GcpProvider(CostProvider):
             return KillResult(killed=False, job_id=job_id, action="gke", error="missing project_id, cluster, or node_pool")
 
         pool_name = f"projects/{project}/locations/{location}/clusters/{cluster}/nodePools/{node_pool}"
-        if _dry_run():
+        if dry_run():
             log.info(json.dumps({"event": "dry_run", "action": "gke_kill", "pool": pool_name, "reason": reason}))
             return KillResult(killed=True, job_id=job_id, action="gke", detail="dry_run")
 

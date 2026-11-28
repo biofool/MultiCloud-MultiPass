@@ -18,17 +18,12 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from datetime import datetime
 from typing import Any
 
-from providers.base import BilledCost, CostProvider, KillResult
+from providers.base import BilledCost, CostProvider, KillResult, dry_run
 
 log = logging.getLogger("killswitch.providers.aws")
-
-
-def _dry_run() -> bool:
-    return os.environ.get("DRY_RUN", "true").lower() == "true"
 
 
 def _invalidate_on_auth_error(exc: Exception) -> None:
@@ -73,7 +68,7 @@ class AwsProvider(CostProvider):
         if action not in ("stop", "terminate"):
             return KillResult(killed=False, job_id=job_id, action="ec2", error=f"invalid action: {action}")
 
-        if _dry_run():
+        if dry_run():
             log.info(json.dumps({
                 "event": "dry_run", "action": f"ec2_{action}",
                 "instance": instance_id, "region": region, "reason": reason,

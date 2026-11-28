@@ -7,6 +7,7 @@ by HttpCallbackProvider and works for any cloud.
 
 from __future__ import annotations
 
+import importlib
 import logging
 from typing import Any
 
@@ -17,32 +18,29 @@ log = logging.getLogger("killswitch.providers.registry")
 # Lazy-instantiated singletons
 _instances: dict[str, CostProvider] = {}
 
+# cloud key -> (module, class); imported lazily so unused SDKs never load.
+_PROVIDER_CLASSES: dict[str, tuple[str, str]] = {
+    "gcp": ("providers.gcp", "GcpProvider"),
+    "openstack": ("providers.openstack", "OpenStackProvider"),
+    "aws": ("providers.aws", "AwsProvider"),
+    "cloudflare": ("providers.cloudflare", "CloudflareProvider"),
+    "generic": ("providers.http_callback", "HttpCallbackProvider"),
+    "http_callback": ("providers.http_callback", "HttpCallbackProvider"),
+}
+
+# GCP-native kill types map to the gcp provider
+_GCP_KILL_TYPES = frozenset({"cloud_run", "cloud_scheduler", "gce", "gke"})
+
 
 def _get_provider(cloud: str) -> CostProvider:
     """Get or create a CostProvider instance for a cloud key."""
     if cloud in _instances:
         return _instances[cloud]
 
-    if cloud == "gcp":
-        from providers.gcp import GcpProvider
-        _instances[cloud] = GcpProvider()
-    elif cloud == "openstack":
-        from providers.openstack import OpenStackProvider
-        _instances[cloud] = OpenStackProvider()
-    elif cloud == "aws":
-        from providers.aws import AwsProvider
-        _instances[cloud] = AwsProvider()
-    elif cloud == "cloudflare":
-        from providers.cloudflare import CloudflareProvider
-        _instances[cloud] = CloudflareProvider()
-    elif cloud in ("generic", "http_callback"):
-        from providers.http_callback import HttpCallbackProvider
-        _instances[cloud] = HttpCallbackProvider()
-    else:
+    if cloud not in _PROVIDER_CLASSES:
         log.warning(f"Unknown cloud provider: {cloud}, falling back to http_callback")
-        from providers.http_callback import HttpCallbackProvider
-        _instances[cloud] = HttpCallbackProvider()
-
+    module_name, class_name = _PROVIDER_CLASSES.get(cloud, _PROVIDER_CLASSES["http_callback"])
+    _instances[cloud] = getattr(importlib.import_module(module_name), class_name)()
     return _instances[cloud]
 
 
@@ -58,9 +56,7 @@ def kill_job(kill_descriptor: dict[str, Any], reason: str) -> KillResult:
     """
     kill_type = kill_descriptor.get("type", "http_callback")
 
-    # GCP-native types map to the gcp provider
-    gcp_types = {"cloud_run", "cloud_scheduler", "gce", "gke"}
-    cloud_key = "aws" if kill_type == "ec2" else ("gcp" if kill_type in gcp_types else kill_type)
+    cloud_key = "aws" if kill_type == "ec2" else ("gcp" if kill_type in _GCP_KILL_TYPES else kill_type)
 
     provider = _get_provider(cloud_key)
     return provider.kill_job(kill_descriptor, reason)

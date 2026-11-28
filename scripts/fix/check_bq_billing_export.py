@@ -95,9 +95,6 @@ def main() -> int:
             text = tfvars.read_text()
             import re
             # Read billing_account_id (hub) and monitored_projects entries
-            m = re.search(r'billing_account_id\s*=\s*"([^"]+)"', text)
-            if m:
-                args.billing_account.append(m.group(1))
             for m in re.finditer(r'billing_account_id\s*=\s*"([^"]+)"', text):
                 if m.group(1) not in args.billing_account:
                     args.billing_account.append(m.group(1))

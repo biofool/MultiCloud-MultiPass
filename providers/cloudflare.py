@@ -10,13 +10,12 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from providers.base import BilledCost, CostProvider, KillResult
+from providers.base import BilledCost, CostProvider, KillResult, dry_run
 
 try:
     from biofool_secrets import resolve_token
@@ -44,10 +43,6 @@ def _cloudflare_token() -> tuple[str, str]:
     return "CLOUDFLARE_API_TOKEN", ""
 
 
-def _dry_run() -> bool:
-    return os.environ.get("DRY_RUN", "true").lower() == "true"
-
-
 class CloudflareProvider(CostProvider):
     """Cloudflare Pages/R2 kill + GraphQL analytics reconciliation."""
 
@@ -68,7 +63,7 @@ class CloudflareProvider(CostProvider):
         if not project:
             return KillResult(killed=False, job_id=job_id, action="cloudflare", error="missing project")
 
-        if _dry_run():
+        if dry_run():
             log.info(json.dumps({"event": "dry_run", "action": "cloudflare_disable_pages", "project": project, "reason": reason}))
             return KillResult(killed=True, job_id=job_id, action="cloudflare", detail="dry_run")
 
