@@ -15,7 +15,7 @@ import socket
 import urllib.parse
 from typing import Any
 
-from providers.base import CostProvider, KillResult, dry_run
+from providers.base import CostProvider, KillResult, dry_run, dry_run_result
 
 log = logging.getLogger("killswitch.providers.http_callback")
 
@@ -83,11 +83,8 @@ class HttpCallbackProvider(CostProvider):
             return KillResult(killed=False, job_id=job_id, error=f"unsupported callback method {method}")
 
         if dry_run():
-            log.info(json.dumps({
-                "event": "dry_run", "action": "http_callback_kill",
-                "url": url, "job_id": job_id, "reason": reason,
-            }))
-            return KillResult(killed=True, job_id=job_id, action="http_callback", detail="dry_run")
+            return dry_run_result(log, "http_callback_kill", "http_callback", job_id,
+                                  url=url, job_id=job_id, reason=reason)
 
         # SSRF guard — only the live path resolves the host (keeps dry-run
         # offline-safe and free of DNS lookups).

@@ -16,7 +16,7 @@ import subprocess
 from datetime import datetime
 from typing import Any
 
-from providers.base import BilledCost, CostProvider, KillResult, dry_run
+from providers.base import BilledCost, CostProvider, KillResult, dry_run, dry_run_result
 
 log = logging.getLogger("killswitch.providers.openstack")
 
@@ -37,11 +37,8 @@ class OpenStackProvider(CostProvider):
             return KillResult(killed=False, job_id=job_id, action="openstack", error="missing instance_id")
 
         if dry_run():
-            log.info(json.dumps({
-                "event": "dry_run", "action": "openstack_kill",
-                "instance": instance_id, "region": region, "reason": reason,
-            }))
-            return KillResult(killed=True, job_id=job_id, action="openstack", detail="dry_run")
+            return dry_run_result(log, "openstack_kill", "openstack", job_id,
+                                  instance=instance_id, region=region, reason=reason)
 
         # Use openstack CLI — the existing scripts (openstack_shutdown_instances.sh)
         # already use it.  This avoids a heavy SDK dependency.

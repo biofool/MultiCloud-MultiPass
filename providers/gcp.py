@@ -19,7 +19,7 @@ import re
 from datetime import datetime
 from typing import Any
 
-from providers.base import BilledCost, CostProvider, KillResult, dry_run
+from providers.base import BilledCost, CostProvider, KillResult, dry_run, dry_run_result
 
 log = logging.getLogger("killswitch.providers.gcp")
 
@@ -64,8 +64,7 @@ class GcpProvider(CostProvider):
 
         name = f"projects/{project}/locations/{region}/services/{service}"
         if dry_run():
-            log.info(json.dumps({"event": "dry_run", "action": "cloud_run_kill", "service": name, "reason": reason}))
-            return KillResult(killed=True, job_id=job_id, action="cloud_run", detail="dry_run")
+            return dry_run_result(log, "cloud_run_kill", "cloud_run", job_id, service=name, reason=reason)
 
         try:
             client = run_v2.ServicesClient()
@@ -101,8 +100,7 @@ class GcpProvider(CostProvider):
 
         name = f"projects/{project}/locations/{location}/jobs/{job_name}"
         if dry_run():
-            log.info(json.dumps({"event": "dry_run", "action": "cloud_scheduler_kill", "job": name, "reason": reason}))
-            return KillResult(killed=True, job_id=job_id, action="cloud_scheduler", detail="dry_run")
+            return dry_run_result(log, "cloud_scheduler_kill", "cloud_scheduler", job_id, job=name, reason=reason)
 
         try:
             client = scheduler_v1.CloudSchedulerClient()
@@ -128,8 +126,7 @@ class GcpProvider(CostProvider):
             return KillResult(killed=False, job_id=job_id, action="gce", error="missing project_id or instance")
 
         if dry_run():
-            log.info(json.dumps({"event": "dry_run", "action": "gce_kill", "instance": f"{zone}/{instance}", "reason": reason}))
-            return KillResult(killed=True, job_id=job_id, action="gce", detail="dry_run")
+            return dry_run_result(log, "gce_kill", "gce", job_id, instance=f"{zone}/{instance}", reason=reason)
 
         try:
             client = compute_v1.InstancesClient()
@@ -154,8 +151,7 @@ class GcpProvider(CostProvider):
 
         pool_name = f"projects/{project}/locations/{location}/clusters/{cluster}/nodePools/{node_pool}"
         if dry_run():
-            log.info(json.dumps({"event": "dry_run", "action": "gke_kill", "pool": pool_name, "reason": reason}))
-            return KillResult(killed=True, job_id=job_id, action="gke", detail="dry_run")
+            return dry_run_result(log, "gke_kill", "gke", job_id, pool=pool_name, reason=reason)
 
         try:
             client = container_v1.ClusterManagerClient()
@@ -177,8 +173,7 @@ class GcpProvider(CostProvider):
             log.warning(json.dumps({"event": "reconcile_skip", "project": project_id, "reason": "no billing account"}))
             return []
 
-        table_suffix = billing_account.replace("-", "_")
-        table = f"{_hub_project_id()}.{_bq_dataset()}.gcp_billing_export_resource_v1_{table_suffix}"
+        table = f"{_hub_project_id()}.{_bq_dataset()}.{export_table_name(billing_account)}"
         # Table names cannot be query parameters — validate the identifier
         # strictly before interpolating it into the SQL string.
         if not re.fullmatch(r"[A-Za-z0-9\-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+", table):
@@ -236,4 +231,4 @@ class GcpProvider(CostProvider):
 # fetch_billed_costs above and any external callers keep working.
 # ---------------------------------------------------------------------------
 
-from providers.gcp_billing import _billing_account_for_project  # noqa: E402,F401
+from providers.gcp_billing import _billing_account_for_project, export_table_name  # noqa: E402,F401

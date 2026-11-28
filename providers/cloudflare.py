@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from providers.base import BilledCost, CostProvider, KillResult, dry_run
+from providers.base import BilledCost, CostProvider, KillResult, dry_run, dry_run_result
 
 try:
     from biofool_secrets import resolve_token
@@ -64,8 +64,8 @@ class CloudflareProvider(CostProvider):
             return KillResult(killed=False, job_id=job_id, action="cloudflare", error="missing project")
 
         if dry_run():
-            log.info(json.dumps({"event": "dry_run", "action": "cloudflare_disable_pages", "project": project, "reason": reason}))
-            return KillResult(killed=True, job_id=job_id, action="cloudflare", detail="dry_run")
+            return dry_run_result(log, "cloudflare_disable_pages", "cloudflare", job_id,
+                                  project=project, reason=reason)
 
         # Cloudflare Pages doesn't have a direct "disable" — would need to
         # delete the deployment or redirect via MaintenanceRedirector.sh.

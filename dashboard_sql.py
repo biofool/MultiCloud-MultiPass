@@ -17,6 +17,7 @@ upstream backports only. See docs/convergence.md.
 from __future__ import annotations
 
 import dashboard
+from providers.gcp_billing import export_table_name
 
 
 def _sql_mtd_summary() -> str:
@@ -103,8 +104,7 @@ def _billing_table_for(billing_account_id: str) -> str | None:
     lives in the hub project's shared dataset (same convention as BQ_BILLING_TABLE)."""
     if not dashboard.HUB_PROJECT_ID or not billing_account_id:
         return None
-    suffix = billing_account_id.replace("-", "_")
-    return f"{dashboard.HUB_PROJECT_ID}.{dashboard.BQ_DATASET}.gcp_billing_export_resource_v1_{suffix}"
+    return f"{dashboard.HUB_PROJECT_ID}.{dashboard.BQ_DATASET}.{export_table_name(billing_account_id)}"
 
 
 def _sql_team_mtd_by_project(accounts: list) -> str | None:

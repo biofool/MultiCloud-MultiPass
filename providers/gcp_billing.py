@@ -16,6 +16,18 @@ log = logging.getLogger("killswitch.providers.gcp")
 _project_billing_cache: dict[str, str] = {}
 
 
+def export_table_name(billing_account: str) -> str:
+    """BigQuery billing-export table name for a billing account ID.
+
+    The single copy of Google's naming rule
+    (``gcp_billing_export_resource_v1_<account_id_with_underscores>``),
+    shared by providers/gcp.py, dashboard_sql.py and
+    scripts/fix/bq_export_checks.py.  Stdlib-only module, safe to import
+    without the venv.
+    """
+    return f"gcp_billing_export_resource_v1_{billing_account.replace('-', '_')}"
+
+
 def _billing_account_for_project(gcp_project_id: str) -> str:
     """Look up the billing account ID for a GCP project (cached)."""
     if gcp_project_id in _project_billing_cache:

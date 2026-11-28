@@ -38,6 +38,8 @@ import sys
 import flask
 from google.cloud import run_v2, scheduler_v1, compute_v1, billing_v1  # noqa: F401 (re-exported: `main.billing_v1` etc. are patched directly in tests, and killswitch_actions.py imports the same cached modules)
 
+from providers.base import dry_run as _env_dry_run  # stdlib-only
+
 # ---------------------------------------------------------------------------
 # Logging — structured JSON to stdout, minimal volume
 # ---------------------------------------------------------------------------
@@ -55,7 +57,11 @@ log = logging.getLogger("killswitch")
 # Configuration
 # ---------------------------------------------------------------------------
 
-DRY_RUN = os.environ.get("DRY_RUN", "true").lower() == "true"
+# Snapshot of providers.base.dry_run() — the single DRY_RUN parse rule —
+# taken at import.  Kept as a module attribute (not a per-call read) so the
+# killswitch paths keep deciding dry-run once at start-up, as before, and
+# tests can still set ``main.DRY_RUN`` directly.
+DRY_RUN = _env_dry_run()
 ALLOWLIST = {
     p.strip()
     for p in os.environ.get("ALLOWLIST", "").split(",")

@@ -208,3 +208,27 @@ class TestGcpProviderValidation:
         result = provider.kill_job({"type": "unknown"}, reason="test")
         assert result.killed is False
         assert "unknown" in result.error
+
+
+class TestSharedHelpers:
+    def test_dry_run_default_and_parse(self, monkeypatch):
+        from providers.base import dry_run
+        monkeypatch.delenv("DRY_RUN", raising=False)
+        assert dry_run() is True
+        monkeypatch.setenv("DRY_RUN", "FALSE")
+        assert dry_run() is False
+
+    def test_dry_run_result_logs_and_returns(self, caplog):
+        import json
+        import logging
+        from providers.base import dry_run_result
+        logger = logging.getLogger("test.dry_run_result")
+        with caplog.at_level(logging.INFO, logger="test.dry_run_result"):
+            result = dry_run_result(logger, "x_kill", "x", "job-1", job_id="job-1", reason="r")
+        assert result == KillResult(killed=True, job_id="job-1", action="x", detail="dry_run")
+        assert caplog.records[-1].getMessage() == json.dumps(
+            {"event": "dry_run", "action": "x_kill", "job_id": "job-1", "reason": "r"})
+
+    def test_export_table_name(self):
+        from providers.gcp_billing import export_table_name
+        assert export_table_name("01AB-CD23-EF45") == "gcp_billing_export_resource_v1_01AB_CD23_EF45"

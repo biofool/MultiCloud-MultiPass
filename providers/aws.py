@@ -21,7 +21,7 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from providers.base import BilledCost, CostProvider, KillResult, dry_run
+from providers.base import BilledCost, CostProvider, KillResult, dry_run, dry_run_result
 
 log = logging.getLogger("killswitch.providers.aws")
 
@@ -69,11 +69,8 @@ class AwsProvider(CostProvider):
             return KillResult(killed=False, job_id=job_id, action="ec2", error=f"invalid action: {action}")
 
         if dry_run():
-            log.info(json.dumps({
-                "event": "dry_run", "action": f"ec2_{action}",
-                "instance": instance_id, "region": region, "reason": reason,
-            }))
-            return KillResult(killed=True, job_id=job_id, action="ec2", detail="dry_run")
+            return dry_run_result(log, f"ec2_{action}", "ec2", job_id,
+                                  instance=instance_id, region=region, reason=reason)
 
         try:
             import aws_session

@@ -12,9 +12,18 @@ venv. google-cloud-* libs are only needed by the service itself.
 from __future__ import annotations
 
 import json
+import sys
 import urllib.request
 import urllib.error
 import urllib.parse
+from pathlib import Path
+
+# Project root on sys.path for the shared table-name rule (stdlib-only
+# module, so this still runs without the venv).
+_PROJECT_ROOT = str(Path(__file__).resolve().parents[2])
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
+from providers.gcp_billing import export_table_name as _export_table_name  # noqa: E402
 
 
 def _get_access_token() -> str:
@@ -55,11 +64,6 @@ def _api_get(url: str, token: str, headers: dict | None = None) -> dict:
 def _api_post(url: str, token: str, body: dict, headers: dict | None = None) -> dict:
     """POST a Google API endpoint and return parsed JSON."""
     return _api_request(url, token, body=body, headers=headers, timeout=60)
-
-
-def _export_table_name(billing_account: str) -> str:
-    """Billing export table name for a billing account ID."""
-    return f"gcp_billing_export_resource_v1_{billing_account.replace('-', '_')}"
 
 
 def check_apis(project: str, token: str) -> dict:

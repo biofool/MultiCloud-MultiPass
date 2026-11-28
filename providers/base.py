@@ -15,6 +15,7 @@ provider at all.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from abc import ABC, abstractmethod
@@ -26,7 +27,13 @@ log = logging.getLogger("killswitch.providers")
 
 
 def dry_run() -> bool:
-    """True when DRY_RUN is "true" (the default when unset)."""
+    """True when DRY_RUN is "true" (the default when unset).
+
+    The single parse rule for DRY_RUN.  Providers call it per kill (reads
+    the environment at call time); ``main.DRY_RUN`` is a snapshot of it
+    taken when main is imported.  Both read the same unchanging process
+    environment in production.
+    """
     return os.environ.get("DRY_RUN", "true").lower() == "true"
 
 
@@ -53,6 +60,18 @@ class KillResult:
     action: str = ""          # "http_callback" | "cloud_run" | "openstack" | ...
     detail: str = ""
     error: str = ""
+
+
+def dry_run_result(
+    logger: logging.Logger, log_action: str, result_action: str, job_id: str, /, **fields: Any
+) -> KillResult:
+    """Log a ``dry_run`` event and return the matching dry-run KillResult.
+
+    ``fields`` are logged after ``event``/``action`` in the given order.
+    Callers check ``dry_run()`` first: ``if dry_run(): return dry_run_result(...)``.
+    """
+    logger.info(json.dumps({"event": "dry_run", "action": log_action, **fields}))
+    return KillResult(killed=True, job_id=job_id, action=result_action, detail="dry_run")
 
 
 class CostProvider(ABC):
