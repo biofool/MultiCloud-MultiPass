@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# starter-script-version: 2026.11.22c — canonical copy lives in biofool/starter/scripts/; sync, never edit vendored copies.
+# starter-script-version: 2026.11.29 — canonical copy lives in biofool/starter/scripts/; sync, never edit vendored copies.
 # audit-deps.sh — dependency vulnerability audit across committed lockfiles.
 #
 # Shared auditor for the SCA deploy-gating pattern (see AGENTS.md,
@@ -176,12 +176,12 @@ for lock in **/yarn.lock; do
 done
 
 # ---------- Python ----------
+_ign=()
+for _id in $ALLOWLIST_IDS; do _ign+=(--ignore-vuln "$_id"); done
 for req in **/requirements*.txt; do
   case "$req" in */node_modules/*|*/.venv/*|*/venv/*|data/audit/*|*/data/audit/*) continue ;; esac
   section "pip-audit: $req"
   found=1
-  _ign=()
-  for _id in $ALLOWLIST_IDS; do _ign+=(--ignore-vuln "$_id"); done
   if have pip-audit; then
     pip-audit -r "$req" --skip-editable "${_ign[@]}" || status=1
   elif have pipx; then
@@ -189,6 +189,84 @@ for req in **/requirements*.txt; do
   else
     missing pip-audit "$req" "pipx install pip-audit  (or: pip install pip-audit)"
   fi
+done
+
+# requirements.lock is what the image actually installs (Dockerfile) — audit
+# it pinned-exact (--no-deps: no resolution, every line is already ==), and
+# fail if requirements.txt pins a package or version the lock disagrees with
+# (the lock is what ships; an unscanned drift is a gap). Not --require-hashes:
+# the lock carries an editable vendored package, which pip refuses to install
+# in hash-checking mode, so the Dockerfile cannot use a hashed lock.
+for lock in **/requirements.lock; do
+  case "$lock" in */.venv/*|data/audit/*|*/data/audit/*) continue ;; esac
+  section "pip-audit: $lock (locked, pinned)"
+  found=1
+  _ign=()
+  for _id in $ALLOWLIST_IDS; do _ign+=(--ignore-vuln "$_id"); done
+  # The lock is resolved for the Docker image's interpreter, not the deploy
+  # host's — pins like backports-zstd carry Requires-Python bounds that make
+  # a hash-verified dry-run fail under a newer host python (issue #956).
+  # Audit under the image's python (parsed from the Dockerfile FROM line)
+  # when it is available; otherwise the host interpreter, which may fail on
+  # version-bounded pins — install the matching python to fix that.
+  _lock_py=""
+  # Last python FROM = the runtime stage; allow a registry prefix
+  # (mirror.gcr.io/library/python:3.12-slim) and a --platform= flag.
+  _img_py=$(sed -n 's/^FROM[[:space:]]\{1,\}\(--platform=[^[:space:]]*[[:space:]]\{1,\}\)\{0,1\}\([^[:space:]]*\/\)\{0,1\}python:\([0-9]\{1,\}\.[0-9]\{1,\}\).*/\3/p' Dockerfile 2>/dev/null | tail -1)
+  if [ -n "$_img_py" ] && command -v "python${_img_py}" >/dev/null 2>&1; then
+    _lock_py="python${_img_py}"
+  fi
+  if [ -n "$_lock_py" ] && have pipx; then
+    pipx run --python "$_lock_py" pip-audit -r "$lock" --no-deps --skip-editable "${_ign[@]}" || status=1
+  elif [ -n "$_lock_py" ] && "$_lock_py" -m pip_audit --version >/dev/null 2>&1; then
+    "$_lock_py" -m pip_audit -r "$lock" --no-deps --skip-editable "${_ign[@]}" || status=1
+  elif have pip-audit; then
+    if [ -n "$_img_py" ] && [ -z "$_lock_py" ]; then
+      echo "!! python${_img_py} not on PATH — auditing $lock under host python; version-bounded pins may fail (issue #956)"
+    elif [ -n "$_lock_py" ]; then
+      echo "!! $_lock_py has neither pipx nor pip_audit — auditing $lock under host python (issue #956)"
+    fi
+    pip-audit -r "$lock" --no-deps --skip-editable "${_ign[@]}" || status=1
+  elif have pipx; then
+    pipx run pip-audit -r "$lock" --no-deps --skip-editable "${_ign[@]}" || status=1
+  else
+    missing pip-audit "$lock" "pipx install pip-audit  (or: pip install pip-audit)"
+  fi
+
+  dir=$(dirname "$lock")
+  # Consistency check covers only the manifest the lock was compiled FROM —
+  # requirements-dev/test manifests are not in the prod image (issue #956).
+  for req in "$dir"/requirements.txt; do
+    [ -f "$req" ] || continue
+    if have python3; then
+      python3 - "$req" "$lock" <<'PY' || status=1
+import re, sys
+req_path, lock_path = sys.argv[1], sys.argv[2]
+def pins(path):
+    out = {}
+    for line in open(path, encoding="utf-8", errors="replace"):
+        line = line.split("#", 1)[0].split("--hash", 1)[0].strip()
+        m = re.match(r"^([A-Za-z0-9_.\-]+)==([^\s;]+)", line)
+        if m:
+            out[re.sub(r"[-_.]+", "-", m.group(1).lower())] = m.group(2)
+    return out
+reqs, locked = pins(req_path), pins(lock_path)
+missing = sorted(set(reqs) - set(locked))
+drift = sorted(p for p in set(reqs) & set(locked) if reqs[p] != locked[p])
+if missing or drift:
+    print("!! LOCK DRIFT: %s disagrees with %s:" % (req_path, lock_path))
+    for p in missing:
+        print("     %s==%s (absent from lock)" % (p, reqs[p]))
+    for p in drift:
+        print("     %s: requirements %s, lock %s" % (p, reqs[p], locked[p]))
+    print("   Regenerate the lock (see its header) or fix the pin.")
+    sys.exit(1)
+print("lock consistency: %s matches every pin in %s" % (lock_path, req_path))
+PY
+    else
+      echo "!! python3 unavailable — skipping lock consistency check for $req"
+    fi
+  done
 done
 
 for lock in **/uv.lock; do
