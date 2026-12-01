@@ -241,8 +241,9 @@ def main():
 
     # Any route other than "approve" means Jev wants eyes on the diff —
     # the numeric thresholds alone under-flagged a security_review route.
-    flagged = (any(p is not None and p >= t for p, t in
-                   ((p_defect, DEFECT_T), (p_sec, SECURITY_T), (risk, RISK_T)))
+    flagged = ((p_defect is not None and p_defect >= DEFECT_T)
+               or (p_sec is not None and p_sec >= SECURITY_T)
+               or (risk is not None and risk >= RISK_T)
                or (route is not None and str(route).lower() != "approve"))
 
     def fmt(p):
