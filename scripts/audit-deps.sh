@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# starter-script-version: 2026.12.03 — canonical copy lives in biofool/starter/scripts/; sync, never edit vendored copies.
+# starter-script-version: 2026.12.08 — canonical copy lives in biofool/starter/scripts/; sync, never edit vendored copies.
 # audit-deps.sh — dependency vulnerability audit across committed lockfiles.
 #
 # Shared auditor for the SCA deploy-gating pattern (see AGENTS.md,
@@ -174,6 +174,53 @@ for lock in **/yarn.lock; do
     missing yarn "$lock" "npm i -g yarn / corepack enable"
   fi
 done
+
+# ---------- internal packages: dependency-confusion guard ----------
+# A package vendored under packages/<dir>/ (its pyproject name) or listed in
+# .internal-packages (one name per line) must install from its local path.
+# A bare requirement (`name`, `name==1.0`) resolves from a public index,
+# where anyone can register the name. This guard makes claiming internal
+# names on PyPI unnecessary (biofool/starter#32).
+if have python3; then
+  python3 - <<'PY' || status=1
+import re
+import sys
+from pathlib import Path
+
+SKIP = {"node_modules", "vendor", ".venv", ".git"}
+norm = lambda n: re.sub(r"[-_.]+", "-", n).lower()
+internal = set()
+for pp in Path("packages").glob("*/pyproject.toml"):
+    m = re.search(r'(?m)^name\s*=\s*["\']([^"\']+)', pp.read_text(encoding="utf-8"))
+    if m:
+        internal.add(norm(m.group(1)))
+lst = Path(".internal-packages")
+if lst.exists():
+    internal |= {norm(x.split("#")[0].strip()) for x in lst.read_text(encoding="utf-8").splitlines()
+                 if x.split("#")[0].strip()}
+if not internal:
+    sys.exit(0)
+bad = []
+for req in sorted(Path(".").rglob("requirements*")):
+    if req.suffix not in (".txt", ".lock") or SKIP & set(req.parts) or "data/audit" in req.as_posix():
+        continue
+    for n, line in enumerate(req.read_text(encoding="utf-8").splitlines(), 1):
+        s = line.split(" #")[0].strip()
+        if not s or s.startswith("#") or s.startswith(("-e ", "--editable")):
+            continue
+        if " @ " in s:
+            url = s.split(" @ ", 1)[1].strip()
+            if url.startswith(("file:", ".", "/")):
+                continue
+        m = re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", s)
+        if m and norm(m.group(0)) in internal:
+            bad.append(f"{req}:{n}: {s}")
+print(f"\n=== internal packages ({len(internal)}) ===")
+for b in bad:
+    print(f"!! {b} — internal package by bare name; install it from its path (-e ./packages/...)")
+sys.exit(1 if bad else 0)
+PY
+fi
 
 # ---------- Python ----------
 _ign=()
@@ -405,7 +452,7 @@ for lock in **/requirements.lock; do
   if [ -n "$_img_py" ] && command -v "python${_img_py}" >/dev/null 2>&1; then
     _lock_py="python${_img_py}"
   fi
-  # Editable/local-path lines (vendored packages like packages/biofool-secrets)
+  # Editable/local-path lines (vendored packages under packages/)
   # have no hashable artifact — pip rejects them under --require-hashes and
   # --skip-editable does not rescue it. Audit a filtered copy; warn per line.
   _audit_lock="$lock"
