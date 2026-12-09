@@ -54,6 +54,10 @@ def _api_request(url: str, token: str, body: dict | None = None,
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         return {"_error": True, "status": exc.code, "body": exc.read().decode("utf-8", errors="replace")}
+    except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+        # Network failure, timeout, or non-JSON response — never fail silently:
+        # surface as an error dict so callers record it in the audit report.
+        return {"_error": True, "status": 0, "body": f"{type(exc).__name__}: {exc}"}
 
 
 def _api_get(url: str, token: str, headers: dict | None = None) -> dict:
@@ -73,7 +77,9 @@ def check_apis(project: str, token: str) -> dict:
     url = f"https://serviceusage.googleapis.com/v1/projects/{project}/services?filter=state:ENABLED&pageSize=200"
     data = _api_get(url, token)
     if "_error" in data:
-        return {"ok": False, "error": data, "apis": {}}
+        # Error dicts must carry every key the success path returns —
+        # check_bq_billing_export.py indexes them while building the audit report.
+        return {"ok": False, "error": data, "apis": {}, "all_enabled": False}
     enabled = {s["config"]["name"].split("/")[-1] for s in data.get("services", [])}
     return {
         "ok": True,
@@ -104,7 +110,8 @@ def check_runtime_sa(project: str, token: str) -> dict:
     url = f"https://iam.googleapis.com/v1/projects/{project}/serviceAccounts/{sa_email}"
     data = _api_get(url, token)
     if "_error" in data:
-        return {"ok": False, "exists": False, "email": sa_email, "error": data.get("body", "")[:200]}
+        return {"ok": False, "exists": False, "email": sa_email, "error": data.get("body", "")[:200],
+                "roles": {}, "all_roles_granted": False}
     # Check IAM roles
     required_roles = ["roles/bigquery.dataViewer", "roles/bigquery.jobUser", "roles/datastore.user", "roles/pubsub.subscriber"]
     iam_url = f"https://cloudresourcemanager.googleapis.com/v1/projects/{project}:getIamPolicy"
@@ -128,7 +135,10 @@ def check_export_tables(project: str, dataset: str, billing_accounts: list[str],
     url = f"https://bigquery.googleapis.com/bigquery/v2/projects/{project}/datasets/{dataset}/tables"
     data = _api_get(url, token)
     if "_error" in data:
-        return {"ok": False, "error": data.get("body", "")[:200], "tables": []}
+        # Error dicts must carry every key the success path returns —
+        # check_bq_billing_export.py indexes them while building the audit report.
+        return {"ok": False, "error": data.get("body", "")[:200], "tables": [],
+                "table_count": 0, "expected": {}, "any_enabled": False}
     tables = data.get("tables", [])
     table_ids = [t["id"] for t in tables]
     # Expected table names: one per billing account

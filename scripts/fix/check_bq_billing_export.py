@@ -107,8 +107,6 @@ def main() -> int:
     print(f"Billing accounts: {', '.join(args.billing_account)}")
     print()
 
-    token = _get_access_token()
-
     report: dict = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "project": args.project,
@@ -117,91 +115,101 @@ def main() -> int:
         "checks": {},
     }
 
-    # 1. APIs
-    print("[1/5] Checking required APIs...")
-    apis = check_apis(args.project, token)
-    report["checks"]["apis"] = apis
-    status = "OK" if apis["all_enabled"] else "FAIL"
-    print(f"      {status} — {sum(1 for a in apis['apis'].values() if a['enabled'])}/{len(apis['apis'])} APIs enabled")
-    for api, info in apis["apis"].items():
-        print(f"        {'✓' if info['enabled'] else '✗'} {api}")
+    exit_code = 1
+    try:
+        token = _get_access_token()
 
-    # 2. Dataset
-    print("[2/5] Checking BigQuery dataset...")
-    ds = check_dataset(args.project, args.dataset, token)
-    report["checks"]["dataset"] = ds
-    status = "OK" if ds["ok"] and ds["exists"] else "FAIL"
-    print(f"      {status} — {ds.get('id', 'not found')} location={ds.get('location', '?')}")
+        # 1. APIs
+        print("[1/5] Checking required APIs...")
+        apis = check_apis(args.project, token)
+        report["checks"]["apis"] = apis
+        status = "OK" if apis["all_enabled"] else "FAIL"
+        print(f"      {status} — {sum(1 for a in apis['apis'].values() if a['enabled'])}/{len(apis['apis'])} APIs enabled")
+        for api, info in apis["apis"].items():
+            print(f"        {'✓' if info['enabled'] else '✗'} {api}")
 
-    # 3. Runtime SA + IAM
-    print("[3/5] Checking runtime service account + IAM...")
-    sa = check_runtime_sa(args.project, token)
-    report["checks"]["runtime_sa"] = sa
-    status = "OK" if sa["ok"] and sa.get("all_roles_granted") else "FAIL"
-    print(f"      {status} — {sa.get('email', '?')}")
-    for role, info in sa.get("roles", {}).items():
-        print(f"        {'✓' if info['granted'] else '✗'} {role}")
+        # 2. Dataset
+        print("[2/5] Checking BigQuery dataset...")
+        ds = check_dataset(args.project, args.dataset, token)
+        report["checks"]["dataset"] = ds
+        status = "OK" if ds["ok"] and ds["exists"] else "FAIL"
+        print(f"      {status} — {ds.get('id', 'not found')} location={ds.get('location', '?')}")
 
-    # 4. Export tables
-    print("[4/5] Checking billing export tables (the Console-only step)...")
-    tables = check_export_tables(args.project, args.dataset, args.billing_account, token)
-    report["checks"]["export_tables"] = tables
-    if tables["any_enabled"]:
-        print(f"      OK — {tables['table_count']} table(s) found")
-    else:
-        print(f"      NOT ENABLED — 0 export tables found in {args.dataset}")
-        print("      Action required: enable BigQuery Detailed usage cost export in the Console.")
-        for ba, info in tables["expected"].items():
-            print(f"        Billing account {ba}: expected table {info['expected_table']} — {'found' if info['found'] else 'MISSING'}")
+        # 3. Runtime SA + IAM
+        print("[3/5] Checking runtime service account + IAM...")
+        sa = check_runtime_sa(args.project, token)
+        report["checks"]["runtime_sa"] = sa
+        status = "OK" if sa["ok"] and sa.get("all_roles_granted") else "FAIL"
+        print(f"      {status} — {sa.get('email', '?')}")
+        for role, info in sa.get("roles", {}).items():
+            print(f"        {'✓' if info['granted'] else '✗'} {role}")
 
-    # 5. Row counts (only if tables exist)
-    print("[5/5] Checking export table row counts...")
-    if tables["any_enabled"]:
-        rows = check_table_rows(args.project, args.dataset, args.billing_account, token)
-        report["checks"]["row_counts"] = rows
-        for ba, info in rows["tables"].items():
-            if info["exists"]:
-                print(f"      {ba}: {info['num_rows']} rows")
-            else:
-                print(f"      {ba}: table not found")
-    else:
-        report["checks"]["row_counts"] = {"skipped": True, "reason": "no export tables found"}
-        print("      Skipped — no export tables to check")
+        # 4. Export tables
+        print("[4/5] Checking billing export tables (the Console-only step)...")
+        tables = check_export_tables(args.project, args.dataset, args.billing_account, token)
+        report["checks"]["export_tables"] = tables
+        if tables["any_enabled"]:
+            print(f"      OK — {tables['table_count']} table(s) found")
+        else:
+            print(f"      NOT ENABLED — 0 export tables found in {args.dataset}")
+            print("      Action required: enable BigQuery Detailed usage cost export in the Console.")
+            for ba, info in tables["expected"].items():
+                print(f"        Billing account {ba}: expected table {info['expected_table']} — {'found' if info['found'] else 'MISSING'}")
 
-    # Write audit JSON
-    audit_dir = Path(args.audit_dir)
-    audit_dir.mkdir(parents=True, exist_ok=True)
-    ts = int(time.time())
-    audit_path = audit_dir / f"bq_billing_export_check_{ts}.json"
-    audit_path.write_text(json.dumps(report, indent=2))
-    print(f"\nAudit written to {audit_path}")
+        # 5. Row counts (only if tables exist)
+        print("[5/5] Checking export table row counts...")
+        if tables["any_enabled"]:
+            rows = check_table_rows(args.project, args.dataset, args.billing_account, token)
+            report["checks"]["row_counts"] = rows
+            for ba, info in rows["tables"].items():
+                if info["exists"]:
+                    print(f"      {ba}: {info['num_rows']} rows")
+                else:
+                    print(f"      {ba}: table not found")
+        else:
+            report["checks"]["row_counts"] = {"skipped": True, "reason": "no export tables found"}
+            print("      Skipped — no export tables to check")
 
-    # Summary
-    print("\n=== Summary ===")
-    all_ok = (
-        apis["all_enabled"]
-        and ds["ok"] and ds["exists"]
-        and sa["ok"] and sa.get("all_roles_granted")
-        and tables["any_enabled"]
-    )
-    if all_ok:
-        print("All checks passed — BigQuery billing export is enabled and producing data.")
-        return 0
-    elif tables["any_enabled"]:
-        print("Export enabled but some prerequisites need attention. See details above.")
-        return 1
-    else:
-        print("BigQuery billing export is NOT YET ENABLED.")
-        print("All automated prerequisites are in place. The remaining step is Console-only:")
-        print()
-        for ba in args.billing_account:
-            print(f"  https://console.cloud.google.com/billing/{ba}/export")
-        print()
-        print("Sign in as an account with Billing Account Administrator on the billing account,")
-        print("go to BigQuery export → Edit → set Project={project} Dataset={dataset} → Save.".format(
-            project=args.project, dataset=args.dataset))
-        print("Wait 24-48h for data to appear, then re-run this script to verify.")
-        return 1
+        # Summary
+        print("\n=== Summary ===")
+        all_ok = (
+            apis["all_enabled"]
+            and ds["ok"] and ds["exists"]
+            and sa["ok"] and sa.get("all_roles_granted")
+            and tables["any_enabled"]
+        )
+        if all_ok:
+            print("All checks passed — BigQuery billing export is enabled and producing data.")
+            exit_code = 0
+        elif tables["any_enabled"]:
+            print("Export enabled but some prerequisites need attention. See details above.")
+        else:
+            print("BigQuery billing export is NOT YET ENABLED.")
+            print("All automated prerequisites are in place. The remaining step is Console-only:")
+            print()
+            for ba in args.billing_account:
+                print(f"  https://console.cloud.google.com/billing/{ba}/export")
+            print()
+            print("Sign in as an account with Billing Account Administrator on the billing account,")
+            print("go to BigQuery export → Edit → set Project={project} Dataset={dataset} → Save.".format(
+                project=args.project, dataset=args.dataset))
+            print("Wait 24-48h for data to appear, then re-run this script to verify.")
+    except Exception as exc:
+        # Never fail silently — log the failure, record it in the audit report
+        # (written unconditionally below), and exit non-zero.
+        print(f"ERROR: check failed unexpectedly — {type(exc).__name__}: {exc}", file=sys.stderr)
+        report["fatal_error"] = f"{type(exc).__name__}: {exc}"
+        exit_code = 2
+    finally:
+        # Write audit JSON — always, so the audit trail records failures too.
+        audit_dir = Path(args.audit_dir)
+        audit_dir.mkdir(parents=True, exist_ok=True)
+        ts = int(time.time())
+        audit_path = audit_dir / f"bq_billing_export_check_{ts}.json"
+        audit_path.write_text(json.dumps(report, indent=2))
+        print(f"\nAudit written to {audit_path}")
+
+    return exit_code
 
 
 if __name__ == "__main__":
