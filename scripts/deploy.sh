@@ -52,6 +52,7 @@ fi
 echo "=== Deploying cost kill switch to ${PROJECT_ID} ==="
 
 # 1. Enable APIs
+log_verbose "+ gcloud services enable run pubsub bigquery cloudbilling cloudscheduler compute --project=${PROJECT_ID}"
 gcloud services enable \
   run.googleapis.com \
   pubsub.googleapis.com \
@@ -62,12 +63,15 @@ gcloud services enable \
   --project="${PROJECT_ID}"
 
 # 2. Create BigQuery dataset
+log_verbose "+ bq mk --dataset ${PROJECT_ID}:cloud_billing_export"
 bq --location_id=US mk --dataset "${PROJECT_ID}:cloud_billing_export" || true
 
 # 3. Create Pub/Sub topic
+log_verbose "+ gcloud pubsub topics create ${TOPIC} --project=${PROJECT_ID}"
 gcloud pubsub topics create "${TOPIC}" --project="${PROJECT_ID}" || true
 
 # 4. Create service account
+log_verbose "+ gcloud iam service-accounts create ${SA_NAME} --project=${PROJECT_ID}"
 gcloud iam service-accounts create "${SA_NAME}" \
   --display-name="Cost Kill Switch Runtime SA" \
   --project="${PROJECT_ID}" || true
@@ -77,6 +81,7 @@ SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
 # 5. Grant IAM roles (least privilege)
 grant_role() {
   local role="$1"
+  log_verbose "+ gcloud projects add-iam-policy-binding ${PROJECT_ID} --role=${role} (member ${SA_EMAIL})"
   gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
     --member="serviceAccount:${SA_EMAIL}" \
     --role="${role}" \
@@ -95,6 +100,7 @@ grant_role "roles/bigquery.jobUser"
 # grant_role "roles/cloudbuild.builds.editor"
 
 # 6. Create Artifact Registry repo
+log_verbose "+ gcloud artifacts repositories create ${ARTIFACT_REPO} --location=${REGION} --project=${PROJECT_ID}"
 gcloud artifacts repositories create "${ARTIFACT_REPO}" \
   --repository-format=docker \
   --location="${REGION}" \
@@ -102,6 +108,7 @@ gcloud artifacts repositories create "${ARTIFACT_REPO}" \
 
 # 7. Build and push image
 IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${ARTIFACT_REPO}/killswitch:latest"
+log_verbose "+ gcloud builds submit --tag ${IMAGE} --project=${PROJECT_ID}"
 gcloud builds submit --tag "${IMAGE}" --project="${PROJECT_ID}"
 
 # 8. Deploy to Cloud Run (scale-to-zero, internal ingress).
@@ -109,6 +116,7 @@ gcloud builds submit --tag "${IMAGE}" --project="${PROJECT_ID}"
 # runtime SA (Pub/Sub push + Scheduler OIDC). Deploying unauthenticated would
 # expose intent enumeration, admin routes, and forged budget alerts on the
 # public origin URL — clients must use identity tokens (issue #5).
+log_verbose "+ gcloud run deploy ${SERVICE_NAME} --image=${IMAGE} --region=${REGION} --project=${PROJECT_ID}"
 gcloud run deploy "${SERVICE_NAME}" \
   --image="${IMAGE}" \
   --region="${REGION}" \
@@ -121,6 +129,7 @@ gcloud run deploy "${SERVICE_NAME}" \
   --set-env-vars="DRY_RUN=true,ALLOWLIST=${PROJECT_ID},ENABLE_BILLING_SHUTOFF=false,ENABLE_RUN_PAUSE=false,ENABLE_TRIGGER_DISABLE=false,STOP_COMPUTE_INSTANCES=false,LOG_LEVEL=INFO,PROJECT_ID=${PROJECT_ID},ALERT_TOPIC=${TOPIC},BQ_BILLING_TABLE=${PROJECT_ID}.cloud_billing_export.gcp_billing_export_resource_v1_$(echo ${BILLING_ACCOUNT_ID} | tr '-' '_'),BUDGET_AMOUNT_USD=5"
 
 # 9. Get the Cloud Run URL
+log_verbose "+ gcloud run services describe ${SERVICE_NAME} --region=${REGION} --project=${PROJECT_ID}"
 SERVICE_URL=$(gcloud run services describe "${SERVICE_NAME}" \
   --region="${REGION}" --project="${PROJECT_ID}" \
   --format='value(status.url)')
@@ -128,6 +137,7 @@ SERVICE_URL=$(gcloud run services describe "${SERVICE_NAME}" \
 echo "Cloud Run URL: ${SERVICE_URL}"
 
 # 10. Allow Pub/Sub to invoke the service
+log_verbose "+ gcloud run services add-iam-policy-binding ${SERVICE_NAME} --role=roles/run.invoker --region=${REGION}"
 gcloud run services add-iam-policy-binding "${SERVICE_NAME}" \
   --region="${REGION}" --project="${PROJECT_ID}" \
   --member="serviceAccount:${SA_EMAIL}" \
@@ -135,6 +145,7 @@ gcloud run services add-iam-policy-binding "${SERVICE_NAME}" \
   --quiet
 
 # 11. Create push subscription
+log_verbose "+ gcloud pubsub subscriptions create ${SUBSCRIPTION} --topic=${TOPIC} --project=${PROJECT_ID}"
 gcloud pubsub subscriptions create "${SUBSCRIPTION}" \
   --topic="${TOPIC}" \
   --push-endpoint="${SERVICE_URL}/" \
