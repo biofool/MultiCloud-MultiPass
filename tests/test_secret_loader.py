@@ -164,3 +164,27 @@ class TestEnabled:
         monkeypatch.setattr(gsm, "_sdk_client", mock_client)
 
         assert enabled_loader.get("SPACE_SECRET") == "  value with spaces  "
+
+    def test_missing_gcp_project_warns_once_and_degrades(
+        self, enabled_loader, monkeypatch, caplog,
+    ):
+        """RR-MCM-035 AC2: missing GCP config is a once-only warning,
+        not a crash; env/default resolution still works."""
+        for name in (
+            "GCP_SECRET_PROJECT", "SECRET_PROJECT_ID", "GCP_PROJECT_ID",
+            "GOOGLE_CLOUD_PROJECT", "PROJECT_ID",
+        ):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("DEGRADED_SECRET", "env-value")
+
+        import logging
+        with caplog.at_level(logging.WARNING, logger="killswitch.secret_loader"):
+            assert enabled_loader.get("DEGRADED_SECRET") == "env-value"
+            assert enabled_loader.get("DEGRADED_SECRET") == "env-value"
+            assert enabled_loader.get("MISSING_SECRET", "fallback") == "fallback"
+
+        events = [
+            r for r in caplog.records
+            if "secret_loader_no_gcp_project" in r.message
+        ]
+        assert len(events) == 1
