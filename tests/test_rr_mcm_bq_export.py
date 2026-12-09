@@ -66,3 +66,54 @@ def test_bq_checks_parse_enabled_apis_tables_and_rows(bq_checks, monkeypatch):
     )
     assert rows["tables"]["01AB-23CD-EF45"]["exists"] is True
     assert rows["tables"]["01AB-23CD-EF45"]["num_rows"] == 12
+
+
+def test_bq_cli_success_path_writes_audit_without_cloud_calls(tmp_path, monkeypatch):
+    """The CLI composes the read-only checks and writes the audit artifact."""
+    scripts_dir = str(ROOT / "scripts" / "fix")
+    sys.path.insert(0, scripts_dir)
+    try:
+        path = ROOT / "scripts" / "fix" / "check_bq_billing_export.py"
+        spec = importlib.util.spec_from_file_location("check_bq_billing_export_rr", path)
+        module = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(scripts_dir)
+
+    monkeypatch.setattr(module, "_get_access_token", lambda: "token")
+    monkeypatch.setattr(module, "check_apis", lambda project, token: {
+        "all_enabled": True,
+        "apis": {"bigquery.googleapis.com": {"enabled": True}},
+    })
+    monkeypatch.setattr(module, "check_dataset", lambda project, dataset, token: {
+        "ok": True, "exists": True, "id": dataset, "location": "US",
+    })
+    monkeypatch.setattr(module, "check_runtime_sa", lambda project, token: {
+        "ok": True,
+        "exists": True,
+        "all_roles_granted": True,
+        "email": "killswitch-rt@example",
+        "roles": {"roles/bigquery.jobUser": {"granted": True}},
+    })
+    monkeypatch.setattr(module, "check_export_tables", lambda project, dataset, accounts, token: {
+        "any_enabled": True,
+        "table_count": 1,
+        "expected": {accounts[0]: {"expected_table": "table", "found": True}},
+    })
+    monkeypatch.setattr(module, "check_table_rows", lambda project, dataset, accounts, token: {
+        "tables": {accounts[0]: {"exists": True, "num_rows": 12}},
+    })
+    monkeypatch.setattr(sys, "argv", [
+        "check_bq_billing_export.py",
+        "--project", "hub-proj",
+        "--billing-account", "01AB-23CD-EF45",
+        "--audit-dir", str(tmp_path),
+    ])
+
+    assert module.main() == 0
+    audits = list(tmp_path.glob("bq_billing_export_check_*.json"))
+    assert len(audits) == 1
+    report = __import__("json").loads(audits[0].read_text(encoding="utf-8"))
+    assert report["project"] == "hub-proj"
+    assert report["checks"]["row_counts"]["tables"]["01AB-23CD-EF45"]["num_rows"] == 12
