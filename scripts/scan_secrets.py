@@ -247,7 +247,7 @@ def main() -> int:
                       f"sha256:{f['match_fingerprint']} (len={f['match_length']})")
                 print(f"    > {f['line_redacted']}")
 
-    if not args.dry_run and report["findings"]:
+    if not args.dry_run:
         audit_dir = repo_root / args.audit_dir
         audit_dir.mkdir(parents=True, exist_ok=True)
         audit_path = audit_dir / f"secret_scan_{datetime.now(UTC):%Y%m%dT%H%M%SZ}.json"

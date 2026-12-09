@@ -17,6 +17,12 @@ def test_resolve_missing_exit_1(capsys):
     assert "not resolved" in capsys.readouterr().err
 
 
+def test_list_prints_names_only(monkeypatch, capsys):
+    monkeypatch.setattr(cli.resolver, "list_secret_names", lambda project=None: ["A_KEY", "B_KEY"])
+    assert cli.main(["list"]) == 0
+    assert capsys.readouterr().out.splitlines() == ["A_KEY", "B_KEY"]
+
+
 def test_env_dry_run_masks_and_flags_missing(monkeypatch, capsys):
     monkeypatch.setenv("HAVE_IT", "abc")
     monkeypatch.setenv("SECRETS_BACKEND", "env")

@@ -28,6 +28,14 @@ def test_gsm_fallback_per_candidate(monkeypatch):
     assert resolver.resolve_secret("BRAVE_SEARCH_API_KEY") == "sm-value"
 
 
+def test_proton_pass_fallback_after_gsm_miss(monkeypatch):
+    """RR-MCM-036 AC1: Proton Pass is part of the resolution chain."""
+    monkeypatch.setenv("SECRETS_BACKEND", "auto")
+    monkeypatch.setattr(gsm, "access", lambda n, p=None: None)
+    monkeypatch.setattr(proton, "get_secret", lambda n, vault=None: "proton-value")
+    assert resolver.resolve_secret("PROTON_ONLY_KEY") == "proton-value"
+
+
 def test_secrets_backend_env_blocks_remote(monkeypatch):
     monkeypatch.setenv("SECRETS_BACKEND", "env")
     called = []
