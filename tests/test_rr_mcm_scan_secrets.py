@@ -34,6 +34,31 @@ def test_scan_content_detects_live_key_and_skips_placeholders():
     assert "match_text" not in findings[0]
 
 
+def test_scan_clean_tracked_tree_writes_audit(tmp_path):
+    """RR-MCM-039 AC1: a non-dry-run scan writes an audit artifact even
+    when the result is clean."""
+    scanner_path = ROOT / "scripts" / "scan_secrets.py"
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    (tmp_path / "clean.txt").write_text("TOKEN=changeme\n", encoding="utf-8")
+    subprocess.run(["git", "add", "clean.txt"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run([
+        "git", "-c", "user.name=RR Test", "-c", "user.email=rr@example.invalid",
+        "commit", "-m", "baseline",
+    ], cwd=tmp_path, check=True, capture_output=True)
+
+    proc = subprocess.run([
+        sys.executable, str(scanner_path),
+        "--repo-root", str(tmp_path), "--audit-dir", "audit",
+    ], cwd=tmp_path, capture_output=True, text=True, timeout=30)
+
+    assert proc.returncode == 0
+    audits = list((tmp_path / "audit").glob("secret_scan_*.json"))
+    assert len(audits) == 1
+    report = json.loads(audits[0].read_text(encoding="utf-8"))
+    assert report["secrets_found"] == 0
+    assert report["files_scanned"] == 1
+
+
 def test_scan_secrets_staged_mode_writes_redacted_audit(tmp_path):
     scanner_path = ROOT / "scripts" / "scan_secrets.py"
     subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
