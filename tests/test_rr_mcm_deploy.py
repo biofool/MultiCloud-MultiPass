@@ -41,7 +41,7 @@ exit 0
 def test_deploy_skip_audit_builds_image_and_deploys_cloud_run(tmp_path):
     env, log_path = _mock_env(tmp_path)
     proc = subprocess.run([
-        "bash", str(DEPLOY), "--skip-audit", "proj-test", "01AB-23CD-EF45", "us-east1",
+        "bash", str(DEPLOY), "-d", "-v", "--skip-audit", "proj-test", "01AB-23CD-EF45", "us-east1",
     ], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)
 
     assert proc.returncode == 0, proc.stdout + proc.stderr
