@@ -6,7 +6,9 @@ require a hub, a report token, or cloud credentials.
 
 from __future__ import annotations
 
+import glob
 import json
+import os
 import urllib.error
 import urllib.request
 
@@ -221,3 +223,30 @@ def test_kill_order_polling_and_context_kill_directive(tmp_path, monkeypatch):
     with pytest.raises(JobKilledError) as excinfo:
         ctx.report_incremental(sync=True)
     assert excinfo.value.kill_order["killed"] is True
+
+
+def test_spooled_report_flushes_after_recovery(tmp_path, monkeypatch):
+    """RR-MCM-033 AC1: an unreachable hub leaves a local spool entry; a
+    restarted client replays and removes it when delivery recovers."""
+    spool_dir = tmp_path / "spool"
+    first = _client(tmp_path / "first", spool_dir=str(spool_dir))
+    monkeypatch.setattr(first, "_post_sync", lambda *args, **kwargs: None)
+    first.report_actual(
+        intent_id="int-recover",
+        job_id="job-recover",
+        actual_calls=3,
+        actual_cost_usd=0.03,
+        status="running",
+        sync=True,
+    )
+    spooled = glob.glob(os.path.join(str(spool_dir), "*.json"))
+    assert len(spooled) == 1
+
+    # Simulate process restart: a new client over the same spool directory.
+    second = _client(tmp_path / "second", spool_dir=str(spool_dir))
+    monkeypatch.setattr(second, "_post_sync", lambda *args, **kwargs: {"ok": True})
+    assert second._ensure_worker() is True
+    second.flush(timeout=2.0)
+    second.close()
+
+    assert glob.glob(os.path.join(str(spool_dir), "*.json")) == []
